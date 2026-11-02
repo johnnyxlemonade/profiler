@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lemonade\Profiler\Capture;
 
+use Lemonade\Framework\Database\Connection\DatabaseDialect;
 use Lemonade\Framework\Observability\Http\HttpCheckpoint;
 use Lemonade\Framework\Observability\Http\HttpMetrics;
 
@@ -76,20 +77,96 @@ final class ProfileContext
         $this->active = false;
     }
 
+    /** Checks the detail limit before collecting a costly development trace. */
+    public function canCaptureQuery(): bool
+    {
+        return $this->active && count($this->queries) < $this->config->maxQueries();
+    }
+
     /**
      * Retains bounded sanitized details without maintaining another SQL count or duration aggregate.
+     * @param array<int|string, mixed> $bindings
+     * @param array<int, array<string, mixed>> $trace
      */
-    public function queryCompleted(string $sql, float $elapsedMs, bool $successful): void
+    public function queryCompleted(string $sql, float $elapsedMs, bool $successful, array $bindings = [], ?DatabaseDialect $dialect = null, array $trace = []): void
     {
         if (!$this->active || !is_finite($elapsedMs) || $elapsedMs < 0 || count($this->queries) >= $this->config->maxQueries()) {
             return;
         }
+        $safeSql = $this->sanitizer->sanitize(sql: $sql, maxLength: $this->config->maxSqlLength(), dialect: $dialect);
+        $frames = self::safeFrames($trace);
         $this->queries[] = [
+            'fingerprint' => $safeSql === null ? null : hash('sha256', strtoupper(preg_replace('/\s+/', ' ', $safeSql) ?? $safeSql)),
+            'bindings' => self::safeBindings($bindings),
+            'source' => self::source($frames),
+            'stack' => $frames,
             'order' => count($this->queries) + 1,
-            'sql' => $this->sanitizer->sanitize(sql: $sql, maxLength: $this->config->maxSqlLength()),
+            'sql' => $safeSql,
             'elapsed_ms' => $elapsedMs,
             'slow' => $elapsedMs >= $this->config->slowQueryMs(),
         ];
+    }
+
+    /**
+     * Keeps binding names and broad types, never values.
+     * @param array<int|string, mixed> $bindings
+     * @return list<array{name:string, type:string}>
+     */
+    private static function safeBindings(array $bindings): array
+    {
+        $safe = [];
+        foreach ($bindings as $key => $value) {
+            if (count($safe) >= 50) {
+                break;
+            }
+            $name = is_int($key) ? (string) $key : $key;
+            if (strlen($name) > 64 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', ltrim($name, ':')) !== 1) {
+                $name = '[unavailable]';
+            }
+            $safe[] = ['name' => $name, 'type' => match (true) {
+                is_int($value) => 'int', is_string($value) => 'string', is_float($value) => 'float', is_bool($value) => 'bool', $value === null => 'null', is_array($value) => 'array', is_object($value) => 'object', default => 'resource',
+            }];
+        }
+        return $safe;
+    }
+
+    /**
+     * Keeps only argument-free application frames. Trace collection is decided by ProfilerCapture.
+     * @param array<int, array<string, mixed>> $trace
+     * @return list<array{class:string|null, method:string, file:string, line:int}>
+     */
+    private static function safeFrames(array $trace): array
+    {
+        $frames = [];
+        foreach ($trace as $index => $frame) {
+            $file = $frame['file'] ?? null;
+            $caller = $trace[$index + 1] ?? [];
+            $class = $caller['class'] ?? null;
+            $method = $caller['function'] ?? null;
+            $line = $frame['line'] ?? null;
+            if (!is_string($file) || !is_string($method) || !is_int($line)
+                || strlen($file) > 512 || strlen($method) > 128
+                || ($class !== null && (!is_string($class) || strlen($class) > 256))
+                || str_contains($file, '/vendor/') || str_contains($file, '/development/framework/')
+                || str_contains($file, '/development/profiler/src/')
+                || (is_string($class) && str_starts_with($class, 'Lemonade\\Framework\\'))) {
+                continue;
+            }
+            $frames[] = ['class' => $class, 'method' => $method, 'file' => $file, 'line' => $line];
+            if (count($frames) >= 12) {
+                break;
+            }
+        }
+        return $frames;
+    }
+
+    /**
+     * @param list<array{class:string|null, method:string, file:string, line:int}> $frames
+     * @return array{class:string|null, method:string, file:string, line:int}|null
+     */
+    private static function source(array $frames): ?array
+    {
+        return $frames[0] ?? null;
     }
 
     /**

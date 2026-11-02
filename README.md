@@ -70,6 +70,12 @@ The toolbar appears on eligible HTML responses when the provider is registered a
 
 History supports search by route, path template, or controller, plus status, method, and time filters. Request details show measurements and, when at least five comparable earlier requests exist, duration and SQL comparisons. The toolbar and profiler pages support Czech and English; use their CS/EN switch or `?lang=cs` / `?lang=en` on profiler pages.
 
+## SQL details
+
+The database panel keeps the framework's query count and execution time, and shows each captured query in an expandable detail. SQL is formatted after conservative sanitization: values, placeholders and comments are removed, while simple dialect-specific quoted identifiers remain readable. Unsupported or ambiguous SQL is shown as unavailable rather than stored raw. Bound parameter names and broad PHP types are shown separately; parameter values are never stored. The detail also shows an application call site and a short argument-free stack when `APP_ENV=dev`.
+
+Queries with the same sanitized SQL shape are marked as repeated. Three or more repeated `SELECT` statements are labeled **suspected N+1**; this is a heuristic, not proof of an N+1 issue. The panel does not execute additional SQL. SQL detail and stack work add CPU and memory cost while profiling is enabled, bounded by the configured detail limits; stack collection is disabled outside development. Existing SQL totals remain measurements from the framework, including queries beyond the detail limit.
+
 ## Configuration
 
 Registering the provider enables profiling by default. `ProfilerConfig::enabled()` controls activation independently of `APP_ENV` and `APP_DEBUG`. To disable it, bind a `ProfilerConfig` with `enabled: false` in the root container before the first request; see [activation and access control](docs/activation.md).

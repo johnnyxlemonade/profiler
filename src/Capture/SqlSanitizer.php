@@ -4,15 +4,17 @@ declare(strict_types=1);
 
 namespace Lemonade\Profiler\Capture;
 
+use Lemonade\Framework\Database\Connection\DatabaseDialect;
+
 /**
  * Lexes a conservative SQL subset; ambiguous syntax never returns raw text.
  */
 final readonly class SqlSanitizer
 {
     /**
-     * Removes literal values, quoted tokens, parameter names and comments before retention.
+     * Removes literals, placeholders and comments; preserves simple dialect-specific identifiers.
      */
-    public function sanitize(string $sql, int $maxLength): ?string
+    public function sanitize(string $sql, int $maxLength, ?DatabaseDialect $dialect = null): ?string
     {
         if (strlen($sql) > 65536 || preg_match('/[^\x09\x0A\x0D\x20-\x7E]/', $sql) !== 0) {
             return null;
@@ -41,7 +43,7 @@ final readonly class SqlSanitizer
             }
             if (str_contains("'\"`[", $char)) {
                 $quote = $char === '[' ? ']' : $char;
-                $i++;
+                $start = ++$i;
                 $closed = false;
                 while ($i < $length) {
                     if ($sql[$i] === '\\') {
@@ -60,7 +62,10 @@ final readonly class SqlSanitizer
                 if (!$closed) {
                     return null;
                 }
-                $tokens[] = '?';
+                $content = substr($sql, $start, $i - $start - 1);
+                $identifier = ($char === '`' && in_array($dialect, [DatabaseDialect::Mysql, DatabaseDialect::Sqlite], true))
+                    || ($char === '[' && in_array($dialect, [DatabaseDialect::Sqlite, DatabaseDialect::Odbc], true));
+                $tokens[] = $identifier && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $content) === 1 ? $char . $content . $quote : '?';
                 continue;
             }
             if ($char === '$' || $char === '\\' || $char === '@') {
@@ -111,6 +116,7 @@ final readonly class SqlSanitizer
         }
 
         $result = implode(' ', $tokens);
+        $result = preg_replace('/\s+(FROM|WHERE|(?:INNER|LEFT|RIGHT|FULL|CROSS) JOIN|JOIN|GROUP BY|ORDER BY|HAVING|LIMIT|OFFSET|VALUES|SET|RETURNING)\b/i', "\n$1", $result) ?? $result;
         return $result !== '' && strlen($result) <= $maxLength ? $result : null;
     }
 }

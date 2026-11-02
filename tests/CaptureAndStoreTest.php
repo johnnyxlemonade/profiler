@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace Lemonade\Profiler\Tests;
 
 use InvalidArgumentException;
+use Lemonade\Framework\Database\Connection\DatabaseDialect;
 use Lemonade\Framework\Observability\Http\HttpMetrics;
 use Lemonade\Profiler\Capture\ProfileContext;
+use Lemonade\Profiler\Capture\ProfilerCapture;
 use Lemonade\Profiler\Capture\SqlSanitizer;
+use Lemonade\Profiler\Http\ProfilerResponseDecorator;
+use Lemonade\Profiler\Presentation\ProfilerLocale;
 use Lemonade\Profiler\Presentation\ProfilerTimeline;
+use Lemonade\Profiler\Presentation\ProfilerUi;
 use Lemonade\Profiler\Profile;
 use Lemonade\Profiler\ProfilerConfig;
 use Lemonade\Profiler\Storage\ProfileStore;
@@ -40,6 +45,54 @@ final class CaptureAndStoreTest extends TestCase
         self::assertCount(1, $profile->toArray()['renderings']);
     }
 
+    public function testQueryDetailsMaskBindingsAndShowSourceAndRepeatedShape(): void
+    {
+        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $trace = [
+            ['class' => 'Lemonade\\Framework\\Database\\Driver\\Pdo\\PdoConnection', 'function' => 'select', 'file' => '/var/www/html/app/Rental/RentalRepository.php', 'line' => 42],
+            ['class' => 'App\\Rental\\RentalRepository', 'function' => 'find', 'file' => '/var/www/html/public/index.php', 'line' => 10],
+        ];
+        foreach ([1, 2, 3] as $id) {
+            $context->queryCompleted('SELECT `id` FROM `cms_rental` WHERE `id` = :id', 1.0, true, ['id' => 'secret-' . $id], DatabaseDialect::Mysql, $trace);
+        }
+        $context->completed(new HttpMetrics(5.0, 1024, 3, 3.0));
+        $profile = $context->snapshot('GET', 200, null);
+        $queries = $profile->toArray()['queries'];
+        self::assertSame([['name' => 'id', 'type' => 'string']], $queries[0]['bindings']);
+        $source = $queries[0]['source'];
+        self::assertNotNull($source);
+        self::assertSame('find', $source['method']);
+        self::assertSame(42, $source['line']);
+        self::assertSame($queries[0]['fingerprint'], $queries[2]['fingerprint']);
+        $html = (new ProfilerUi(new ProfilerTimeline()))->profile($profile, ProfilerLocale::En);
+        self::assertStringContainsString('Suspected N+1', $html);
+        self::assertStringContainsString('Repeated 3', $html);
+        self::assertStringContainsString('RentalRepository.php:42', $html);
+        self::assertStringNotContainsString('secret-', $html);
+        self::assertStringNotContainsString('secret-', json_encode($profile->toArray(), JSON_THROW_ON_ERROR));
+    }
+
+    public function testProductionCaptureKeepsSqlDetailsWithoutCallStack(): void
+    {
+        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $capture = new ProfilerCapture(
+            $context,
+            static function (): ProfileStore {
+                throw new RuntimeException('unused');
+            },
+            static function (): ProfilerResponseDecorator {
+                throw new RuntimeException('unused');
+            },
+            'prod',
+        );
+        $capture->queryCompleted('SELECT :token', 1.0, true, ['token' => 'secret-token']);
+        $context->completed(new HttpMetrics(2.0, 1024, 1, 1.0));
+        $query = $context->snapshot('GET', 200, null)->toArray()['queries'][0];
+        self::assertSame([], $query['stack']);
+        self::assertNull($query['source']);
+        self::assertSame([['name' => 'token', 'type' => 'string']], $query['bindings']);
+    }
+
     public function testHistoryPrunesByAgeAndCountAndNeverDeletesUnrelatedFiles(): void
     {
         $app = new TestApplication(config: new ProfilerConfig(maxProfiles: 2));
@@ -65,6 +118,16 @@ final class CaptureAndStoreTest extends TestCase
         } finally {
             $app->close();
         }
+    }
+
+    public function testStoredProfileRejectsRawBindingValues(): void
+    {
+        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context->queryCompleted('SELECT :token', 1.0, true, ['token' => 'secret-token']);
+        $context->completed(new HttpMetrics(2.0, 1024, 1, 1.0));
+        $data = $context->snapshot('GET', 200, null)->toArray();
+        $data['queries'][0]['bindings'][0]['value'] = 'secret-token';
+        self::assertNull(Profile::decode(json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)));
     }
 
     public function testOversizedProfileIsNotPublished(): void

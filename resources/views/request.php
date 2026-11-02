@@ -7,6 +7,13 @@ $comparisonNote = $data['route'] === null || $data['route'] === '' || $data['sta
 $durationDifference = $comparison === null ? null : $data['duration_ms'] - $comparison['average_duration_ms'];
 $sqlDifference = $comparison['sql_difference'] ?? null;
 $durationPercentLabel = null;
+$queryCounts = [];
+foreach ($data['queries'] as $query) {
+    if (($query['fingerprint'] ?? null) !== null) {
+        $queryCounts[$query['fingerprint']] = ($queryCounts[$query['fingerprint']] ?? 0) + 1;
+    }
+}
+
 if ($comparison !== null && $comparison['duration_percent'] !== null) {
     $percent = abs($comparison['duration_percent']);
     $durationPercentLabel = $percent < 1
@@ -149,7 +156,14 @@ if ($comparison !== null && $comparison['duration_percent'] !== null) {
             <div class="table-scroll database-scroll"><table class="database-table">
                 <thead><tr><th scope="col">#</th><th scope="col"><?= $tr('common.duration') ?></th><th scope="col"><?= $tr('database.query') ?></th></tr></thead>
                 <tbody><?php foreach ($data['queries'] as $query): ?>
-                    <tr><td><?= $this->escape($query['order']) ?></td><td class="query-time <?= $query['slow'] ? 'slow' : '' ?>"><?= $this->ms($query['elapsed_ms']) ?><?php if ($query['slow']): ?><small><?= $tr('database.slow') ?></small><?php endif; ?></td><td class="sql-cell"><pre><code><?= $this->escape($query['sql'] ?? $translator->translate('database.sql_unavailable')) ?></code></pre></td></tr>
+                    <tr><td><?= $this->escape($query['order']) ?></td><td class="query-time <?= $query['slow'] ? 'slow' : '' ?>"><?= $this->ms($query['elapsed_ms']) ?><?php if ($query['slow']): ?><small><?= $tr('database.slow') ?></small><?php endif; ?></td><td class="sql-cell">
+                        <?php $repeats = ($query['fingerprint'] ?? null) === null ? 0 : ($queryCounts[$query['fingerprint']] ?? 0); ?>
+                        <details class="query-details"><summary><code><?= $this->escape(strtok($query['sql'] ?? $translator->translate('database.sql_unavailable'), "\n") ?: $translator->translate('database.sql_unavailable')) ?></code><?php if ($repeats > 1): ?><span class="query-badge"><?= $tr('database.duplicate', ['count' => $repeats]) ?></span><?php endif; ?><?php if ($repeats >= 3 && preg_match('/^SELECT\b/i', $query['sql'] ?? '') === 1): ?><span class="query-badge"><?= $tr('database.n_plus_one') ?></span><?php endif; ?></summary>
+                            <div class="query-detail-body"><h3><?= $tr('database.query') ?></h3><pre><code><?= $this->escape($query['sql'] ?? $translator->translate('database.sql_unavailable')) ?></code></pre>
+                            <h3><?= $tr('database.bindings') ?></h3><?php if (($query['bindings'] ?? []) === []): ?><p><?= $tr('database.none') ?></p><?php else: ?><ul><?php foreach ($query['bindings'] as $binding): ?><li><code><?= $this->escape($binding['name']) ?></code> <span><?= $this->escape($binding['type']) ?></span> <span><?= $tr('database.redacted') ?></span></li><?php endforeach; ?></ul><?php endif; ?>
+                            <h3><?= $tr('database.source') ?></h3><?php if (($query['source'] ?? null) === null): ?><p><?= $tr('common.unavailable') ?></p><?php else: ?><p><code><?= $this->escape(($query['source']['class'] ?? '') . '::' . $query['source']['method'] . ' · ' . $query['source']['file'] . ':' . $query['source']['line']) ?></code></p><?php endif; ?>
+                            <?php if (($query['stack'] ?? []) !== []): ?><h3><?= $tr('database.stack') ?></h3><ol><?php foreach ($query['stack'] as $frame): ?><li><code><?= $this->escape(($frame['class'] ?? '') . '::' . $frame['method'] . ' · ' . $frame['file'] . ':' . $frame['line']) ?></code></li><?php endforeach; ?></ol><?php endif; ?></div>
+                        </details></td></tr>
                 <?php endforeach; ?></tbody>
             </table></div>
         <?php endif; ?>

@@ -68,7 +68,10 @@ final class KernelIntegrationTest extends TestCase
             $json = file_get_contents($this->app->root . '/storage/writable/profiler/' . $profile->id() . '.json');
             self::assertIsString($json);
             self::assertStringNotContainsString('secret-', $json);
-            self::assertStringNotContainsString('bindings', $json);
+            self::assertSame([['name' => 'value', 'type' => 'string']], $profile->toArray()['queries'][0]['bindings']);
+            $source = $profile->toArray()['queries'][0]['source'];
+            self::assertNotNull($source);
+            self::assertSame('page', $source['method']);
         }
         self::assertNull($this->app->container->get(HttpInstrumentation::class)->observer());
     }

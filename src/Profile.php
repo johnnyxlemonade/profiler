@@ -10,7 +10,8 @@ use JsonException;
 /**
  * Holds one immutable, validated request snapshot for storage and presentation.
  *
- * @phpstan-type Query array{order:int, sql:string|null, elapsed_ms:float, slow:bool}
+ * @phpstan-type SqlFrame array{class:string|null, method:string, file:string, line:int}
+ * @phpstan-type Query array{order:int, sql:string|null, elapsed_ms:float, slow:bool, fingerprint:string|null, bindings:list<array{name:string, type:string}>, source:SqlFrame|null, stack:list<SqlFrame>}
  * @phpstan-type Rendering array{order:int, template:string, start_ms:float, elapsed_ms:float, completed:bool}
  * @phpstan-type Mark array{name:string, elapsed_ms:float}
  * @phpstan-type Section array{values:array<string, string|null>, entries:list<array{name:string, version:string|null, dependency:string|null}>}
@@ -155,14 +156,43 @@ final readonly class Profile
             return false;
         }
         foreach ($queries as $query) {
-            if (!is_array($query) || !self::sameKeys($query, ['order', 'sql', 'elapsed_ms', 'slow'])
+            if (!is_array($query) || !self::sameKeys($query, ['order', 'sql', 'elapsed_ms', 'slow', 'fingerprint', 'bindings', 'source', 'stack'])
                 || !is_int($query['order']) || $query['order'] < 1
                 || ($query['sql'] !== null && !is_string($query['sql']))
                 || !self::nonNegativeFloat($query['elapsed_ms']) || !is_bool($query['slow'])) {
                 return false;
             }
+            if (($query['fingerprint'] !== null && (!is_string($query['fingerprint']) || preg_match('/^[a-f0-9]{64}$/D', $query['fingerprint']) !== 1))
+                || (!is_array($query['bindings']) || !array_is_list($query['bindings']) || count($query['bindings']) > 50)
+                || (!is_array($query['stack']) || !array_is_list($query['stack']) || count($query['stack']) > 12)) {
+                return false;
+            }
+            foreach ($query['bindings'] as $binding) {
+                if (!is_array($binding) || !self::sameKeys($binding, ['name', 'type'])
+                    || !is_string($binding['name']) || strlen($binding['name']) > 64
+                    || !is_string($binding['type']) || strlen($binding['type']) > 128) {
+                    return false;
+                }
+            }
+            if ($query['source'] !== null && !self::validSqlFrame($query['source'])) {
+                return false;
+            }
+            foreach ($query['stack'] as $frame) {
+                if (!self::validSqlFrame($frame)) {
+                    return false;
+                }
+            }
         }
         return true;
+    }
+
+    private static function validSqlFrame(mixed $frame): bool
+    {
+        return is_array($frame) && self::sameKeys($frame, ['class', 'method', 'file', 'line'])
+            && ($frame['class'] === null || (is_string($frame['class']) && strlen($frame['class']) <= 256))
+            && is_string($frame['method']) && strlen($frame['method']) <= 128
+            && is_string($frame['file']) && strlen($frame['file']) <= 512
+            && is_int($frame['line']) && $frame['line'] >= 0;
     }
 
     /**
