@@ -125,7 +125,7 @@ final class ResponseTest extends TestCase
         $html = '<html><body>Original</body></html>';
         $source = Stream::create($html);
         $source->seek(5);
-        $body = $this->createMock(StreamInterface::class);
+        $body = self::createStub(StreamInterface::class);
         $body->method('getSize')->willReturn($behavior === 'unknown' ? null : 0);
         $body->method('isReadable')->willReturn($behavior !== 'unreadable');
         $body->method('isSeekable')->willReturn(true);

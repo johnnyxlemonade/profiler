@@ -1,8 +1,9 @@
 # Lemonade Profiler
 
-[![PHPStan](https://github.com/johnnyxlemonade/profiler/actions/workflows/phpstan.yml/badge.svg)](https://github.com/johnnyxlemonade/profiler/actions/workflows/phpstan.yml)
-[![Tests](https://github.com/johnnyxlemonade/profiler/actions/workflows/phpunit.yml/badge.svg)](https://github.com/johnnyxlemonade/profiler/actions/workflows/phpunit.yml)
-[![Coding Standards](https://github.com/johnnyxlemonade/profiler/actions/workflows/coding-standards.yml/badge.svg)](https://github.com/johnnyxlemonade/profiler/actions/workflows/coding-standards.yml)
+[![Tests](https://img.shields.io/github/actions/workflow/status/johnnyxlemonade/profiler/phpunit.yml?branch=main&label=Tests&logo=githubactions&logoColor=white&labelColor=0f766e)](https://github.com/johnnyxlemonade/profiler/actions/workflows/phpunit.yml)
+[![PHP 8.3–8.6](https://img.shields.io/badge/PHP-8.3%20%7C%208.4%20%7C%208.5%20%7C%208.6-777BB4?logo=php&logoColor=white)](#requirements)
+[![PHPStan](https://img.shields.io/github/actions/workflow/status/johnnyxlemonade/profiler/phpstan.yml?branch=main&label=PHPStan&logo=php&logoColor=white&labelColor=5b4baf)](https://github.com/johnnyxlemonade/profiler/actions/workflows/phpstan.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
 ## Introduction
 
@@ -42,7 +43,7 @@ Lemonade Profiler adds request, SQL, and rendering diagnostics to Lemonade Frame
 
 ## Requirements
 
-- PHP 8.3, 8.4, or 8.5 (`>=8.3 <8.6`).
+- PHP 8.3 or newer (`>=8.3`), tested on PHP 8.3, 8.4, 8.5 and 8.6.
 - `johnnyxlemonade/framework:dev-main`.
 
 ## Installation

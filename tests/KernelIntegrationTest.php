@@ -24,17 +24,17 @@ use RuntimeException;
 
 final class KernelIntegrationTest extends TestCase
 {
-    private TestApplication $app;
-
-    public function __construct(string $name)
-    {
-        parent::__construct($name);
-        $this->app = new TestApplication();
-    }
+    private ?TestApplication $app = null;
 
     protected function tearDown(): void
     {
-        $this->app->close();
+        $this->app?->close();
+        $this->app = null;
+    }
+
+    private function app(): TestApplication
+    {
+        return $this->app ??= new TestApplication();
     }
 
     public function testRealKernelCapturesIsolatedRequestsWithoutSensitiveData(): void
@@ -43,12 +43,12 @@ final class KernelIntegrationTest extends TestCase
             'Authorization' => 'Bearer secret-auth',
             'Cookie' => 'session=secret-cookie',
         ], 'secret-body'))->withParsedBody(['password' => 'secret-form']);
-        $first = $this->app->kernel->run($request);
-        $second = $this->app->kernel->run(new ServerRequest('GET', '/page/second'));
+        $first = $this->app()->kernel->run($request);
+        $second = $this->app()->kernel->run(new ServerRequest('GET', '/page/second'));
         self::assertSame(200, $first->getStatusCode());
         self::assertSame(200, $second->getStatusCode());
         self::assertNotSame($first->getHeaderLine('X-Lemonade-Profiler'), $second->getHeaderLine('X-Lemonade-Profiler'));
-        $profiles = $this->app->container->get(ProfileStore::class)->history();
+        $profiles = $this->app()->container->get(ProfileStore::class)->history();
         self::assertCount(2, $profiles);
         foreach ($profiles as $profile) {
             $diagnostics = $profile->toArray()['diagnostics'] ?? [];
@@ -65,7 +65,7 @@ final class KernelIntegrationTest extends TestCase
             self::assertSame('/page/{id}', $profile->toArray()['path']);
             self::assertGreaterThan(0, $profile->toArray()['duration_ms']);
             self::assertGreaterThan(0, $profile->toArray()['peak_bytes']);
-            $json = file_get_contents($this->app->root . '/storage/writable/profiler/' . $profile->id() . '.json');
+            $json = file_get_contents($this->app()->root . '/storage/writable/profiler/' . $profile->id() . '.json');
             self::assertIsString($json);
             self::assertStringNotContainsString('secret-', $json);
             self::assertSame([['name' => 'value', 'type' => 'string']], $profile->toArray()['queries'][0]['bindings']);
@@ -73,13 +73,13 @@ final class KernelIntegrationTest extends TestCase
             self::assertNotNull($source);
             self::assertSame('page', $source['method']);
         }
-        self::assertNull($this->app->container->get(HttpInstrumentation::class)->observer());
+        self::assertNull($this->app()->container->get(HttpInstrumentation::class)->observer());
     }
 
     public function testToolbarMetadataUsesStoredTotalsAndContainsNoRequestSecrets(): void
     {
-        $response = $this->app->kernel->run(new ServerRequest('GET', '/page/secret-id?token=secret-token'));
-        $profile = $this->app->container->get(ProfileStore::class)->history()[0];
+        $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/secret-id?token=secret-token'));
+        $profile = $this->app()->container->get(ProfileStore::class)->history()[0];
         $json = rawurldecode($response->getHeaderLine('X-Lemonade-Profiler-Metrics'));
         $metadata = json_decode($json, true, 32, JSON_THROW_ON_ERROR);
         self::assertIsArray($metadata);
@@ -89,7 +89,7 @@ final class KernelIntegrationTest extends TestCase
         }
         self::assertStringNotContainsString('secret-', $json);
         self::assertFalse($response->hasHeader('X-Lemonade-Time-Ms'));
-        $toolbar = $this->app->container->get(ProfilerUi::class)->toolbarData($profile);
+        $toolbar = $this->app()->container->get(ProfilerUi::class)->toolbarData($profile);
         self::assertSame($profile->toArray()['diagnostics']['server']['values']['php_version'] ?? null, $toolbar['server']['php_version']);
         self::assertSame($profile->toArray()['diagnostics']['server']['values']['web_server'] ?? null, $toolbar['server']['web_server']);
         self::assertCount(9, $toolbar['server']);
@@ -102,23 +102,23 @@ final class KernelIntegrationTest extends TestCase
 
     public function testHeadersAndProfilerShareTotalsIncludingBootstrapAndMiddlewareUnwind(): void
     {
-        $this->app->kernel->framework()->config(
+        $this->app()->kernel->framework()->config(
             \Lemonade\Framework\Observability\Http\Config\HttpDiagnosticsConfigDefinition::create()->enabled(),
         );
-        $this->app->container->scoped(ProfilerLateSqlMiddleware::class, ProfilerLateSqlMiddleware::class);
-        $this->app->kernel->framework()->middleware(static function (\Lemonade\Framework\Http\Middleware\MiddlewareStack $stack): void {
+        $this->app()->container->scoped(ProfilerLateSqlMiddleware::class, ProfilerLateSqlMiddleware::class);
+        $this->app()->kernel->framework()->middleware(static function (\Lemonade\Framework\Http\Middleware\MiddlewareStack $stack): void {
             $stack->prepend(ProfilerLateSqlMiddleware::class);
         });
-        file_put_contents($this->app->root . '/app/Config/Providers.yaml', <<<'PROVIDERS'
+        file_put_contents($this->app()->root . '/app/Config/Providers.yaml', <<<'PROVIDERS'
 module: providers
 config:
   providers:
     - Lemonade\Profiler\ProfilerServiceProvider
     - Lemonade\Profiler\Tests\ProfilerBootstrapSqlProvider
 PROVIDERS);
-        $response = $this->app->kernel->run(new ServerRequest('GET', '/page/shared'));
+        $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/shared'));
         self::assertSame(200, $response->getStatusCode());
-        $profiles = $this->app->container->get(ProfileStore::class)->history();
+        $profiles = $this->app()->container->get(ProfileStore::class)->history();
         self::assertCount(1, $profiles);
         $data = $profiles[0]->toArray();
         self::assertSame(4, $data['sql_count']);
@@ -138,12 +138,12 @@ PROVIDERS);
 
     public function testHealthBeforeBootstrapAndMissingRouteAreProfiled(): void
     {
-        $health = $this->app->kernel->run(new ServerRequest('GET', '/api/framework/health'));
+        $health = $this->app()->kernel->run(new ServerRequest('GET', '/api/framework/health'));
         self::assertSame(200, $health->getStatusCode());
         self::assertTrue($health->hasHeader('X-Lemonade-Profiler'));
-        $missing = $this->app->kernel->run(new ServerRequest('GET', '/missing'));
+        $missing = $this->app()->kernel->run(new ServerRequest('GET', '/missing'));
         self::assertSame(404, $missing->getStatusCode());
-        $profiles = $this->app->container->get(ProfileStore::class)->history();
+        $profiles = $this->app()->container->get(ProfileStore::class)->history();
         self::assertCount(2, $profiles);
         $snapshots = array_map(static fn(Profile $profile): array => $profile->toArray(), $profiles);
         self::assertSame([404, 200], array_column($snapshots, 'status'));
@@ -153,7 +153,7 @@ PROVIDERS);
 
     public function testProfilerResourcesDoNotCreateProfiles(): void
     {
-        $response = $this->app->kernel->run(new ServerRequest('GET', '/page/1'));
+        $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/1'));
         $detail = $response->getHeaderLine('X-Lemonade-Profiler');
         $resources = [
             '/_lemonade/profiler' => 'text/html; charset=utf-8',
@@ -166,7 +166,7 @@ PROVIDERS);
             $resources['/_lemonade/profiler/assets/' . $name] = 'text/javascript; charset=utf-8';
         }
         foreach ($resources as $path => $type) {
-            $resource = $this->app->kernel->run(new ServerRequest('GET', $path));
+            $resource = $this->app()->kernel->run(new ServerRequest('GET', $path));
             self::assertSame(200, $resource->getStatusCode());
             self::assertSame($type, $resource->getHeaderLine('Content-Type'));
             self::assertSame('no-store', $resource->getHeaderLine('Cache-Control'));
@@ -190,27 +190,27 @@ PROVIDERS);
                 );
             }
         }
-        $head = $this->app->kernel->run(new ServerRequest('HEAD', '/_lemonade/profiler/assets/toolbar.js'));
+        $head = $this->app()->kernel->run(new ServerRequest('HEAD', '/_lemonade/profiler/assets/toolbar.js'));
         self::assertSame(200, $head->getStatusCode());
         self::assertSame('', (string) $head->getBody());
         self::assertSame('text/javascript; charset=utf-8', $head->getHeaderLine('Content-Type'));
-        self::assertCount(1, $this->app->container->get(ProfileStore::class)->history());
-        $methodNotAllowed = $this->app->kernel->run(new ServerRequest('POST', '/_lemonade/profiler'));
+        self::assertCount(1, $this->app()->container->get(ProfileStore::class)->history());
+        $methodNotAllowed = $this->app()->kernel->run(new ServerRequest('POST', '/_lemonade/profiler'));
         self::assertSame(405, $methodNotAllowed->getStatusCode());
         self::assertSame('GET, HEAD', $methodNotAllowed->getHeaderLine('Allow'));
-        self::assertSame(404, $this->app->kernel->run(new ServerRequest('GET', '/_lemonade/profiler/request/invalid'))->getStatusCode());
+        self::assertSame(404, $this->app()->kernel->run(new ServerRequest('GET', '/_lemonade/profiler/request/invalid'))->getStatusCode());
         foreach (['unknown.js', '../i18n/en.json', '%2e%2e/i18n/en.json', 'js/toolbar.js', 'toolbar.js/extra', 'toolbar.js%00'] as $name) {
-            $resource = $this->app->kernel->run(new ServerRequest('GET', '/_lemonade/profiler/assets/' . $name));
+            $resource = $this->app()->kernel->run(new ServerRequest('GET', '/_lemonade/profiler/assets/' . $name));
             self::assertSame(404, $resource->getStatusCode());
         }
     }
 
     public function testPresentationFailureIsNotReportedAsStorageFailure(): void
     {
-        $this->app->kernel->bootstrap();
+        $this->app()->kernel->bootstrap();
         $failure = new RuntimeException('Presentation failed');
         $calls = 0;
-        $streams = $this->createMock(StreamFactoryInterface::class);
+        $streams = self::createStub(StreamFactoryInterface::class);
         $streams->method('createStream')->willReturnCallback(static function (string $content) use (&$calls, $failure): StreamInterface {
             if (++$calls === 1) {
                 throw $failure;
@@ -219,21 +219,21 @@ PROVIDERS);
             return (new Psr17Factory())->createStream($content);
         });
         $handler = new ProfilerRequestHandler(
-            config: $this->app->container->get(ProfilerConfig::class),
-            store: $this->app->container->get(ProfileStore::class),
-            ui: $this->app->container->get(ProfilerUi::class),
-            assets: $this->app->container->get(\Lemonade\Profiler\Presentation\ProfilerAssets::class),
-            responses: $this->app->container->get(ResponseFactoryInterface::class),
+            config: $this->app()->container->get(ProfilerConfig::class),
+            store: $this->app()->container->get(ProfileStore::class),
+            ui: $this->app()->container->get(ProfilerUi::class),
+            assets: $this->app()->container->get(\Lemonade\Profiler\Presentation\ProfilerAssets::class),
+            responses: $this->app()->container->get(ResponseFactoryInterface::class),
             streams: $streams,
         );
         $middleware = new ProfilerMiddleware(
-            config: $this->app->container->get(ProfilerConfig::class),
+            config: $this->app()->container->get(ProfilerConfig::class),
             profiler: static fn(): ProfilerRequestHandler => $handler,
         );
 
         $response = $middleware->process(
             new ServerRequest('GET', '/_lemonade/profiler'),
-            $this->createMock(RequestHandlerInterface::class),
+            self::createStub(RequestHandlerInterface::class),
         );
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('Profiler is unavailable', (string) $response->getBody());
@@ -242,10 +242,10 @@ PROVIDERS);
 
     public function testHandledExceptionKeepsItsStatusAndDoesNotLeakIntoNextRequest(): void
     {
-        $error = $this->app->kernel->run(new ServerRequest('GET', '/error'));
+        $error = $this->app()->kernel->run(new ServerRequest('GET', '/error'));
         self::assertSame(500, $error->getStatusCode());
-        $this->app->kernel->run(new ServerRequest('GET', '/page/clean'));
-        $profiles = $this->app->container->get(ProfileStore::class)->history();
+        $this->app()->kernel->run(new ServerRequest('GET', '/page/clean'));
+        $profiles = $this->app()->container->get(ProfileStore::class)->history();
         $snapshots = array_map(static fn(Profile $profile): array => $profile->toArray(), $profiles);
         self::assertSame([2, 1], array_column($snapshots, 'sql_count'));
         self::assertStringNotContainsString('secret-exception', json_encode($snapshots, JSON_THROW_ON_ERROR));
@@ -293,27 +293,27 @@ PROVIDERS);
 
     public function testOmittingYamlProviderDisablesProfiler(): void
     {
-        file_put_contents($this->app->root . '/app/Config/Providers.yaml', "module: providers\nconfig:\n  providers: []\n");
-        $response = $this->app->kernel->run(new ServerRequest('GET', '/page/1'));
+        file_put_contents($this->app()->root . '/app/Config/Providers.yaml', "module: providers\nconfig:\n  providers: []\n");
+        $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/1'));
         self::assertSame(200, $response->getStatusCode());
         self::assertFalse($response->hasHeader('X-Lemonade-Profiler'));
-        self::assertFalse($this->app->container->isBound(ProfilerMiddleware::class));
-        self::assertDirectoryDoesNotExist($this->app->root . '/storage/writable/profiler');
-        self::assertSame(404, $this->app->kernel->run(new ServerRequest('GET', '/_lemonade/profiler'))->getStatusCode());
+        self::assertFalse($this->app()->container->isBound(ProfilerMiddleware::class));
+        self::assertDirectoryDoesNotExist($this->app()->root . '/storage/writable/profiler');
+        self::assertSame(404, $this->app()->kernel->run(new ServerRequest('GET', '/_lemonade/profiler'))->getStatusCode());
     }
 
     public function testMissingYamlProviderIsAConfigurationErrorEvenForHealth(): void
     {
-        file_put_contents($this->app->root . '/app/Config/Providers.yaml', <<<'YAML'
+        file_put_contents($this->app()->root . '/app/Config/Providers.yaml', <<<'YAML'
 module: providers
 config:
   providers:
     - Missing\OptionalPackage\ServiceProvider
 YAML);
         foreach (['/page/1', '/api/framework/health'] as $path) {
-            self::assertSame(500, $this->app->kernel->run(new ServerRequest('GET', $path))->getStatusCode());
+            self::assertSame(500, $this->app()->kernel->run(new ServerRequest('GET', $path))->getStatusCode());
         }
-        self::assertNull($this->app->container->get(HttpInstrumentation::class)->observer());
+        self::assertNull($this->app()->container->get(HttpInstrumentation::class)->observer());
     }
 
     public function testExplicitEarlyFactoryStoresBootstrapFailureBeforeFilesystemRegistration(): void
@@ -385,28 +385,28 @@ YAML);
 
     public function testProfilerDependencyFailurePreservesApplicationResponses(): void
     {
-        file_put_contents($this->app->root . '/app/Config/Providers.yaml', <<<'PROVIDERS'
+        file_put_contents($this->app()->root . '/app/Config/Providers.yaml', <<<'PROVIDERS'
 module: providers
 config:
   providers:
     - Lemonade\Profiler\ProfilerServiceProvider
     - Lemonade\Profiler\Tests\ProfilerUnavailableStoreProvider
 PROVIDERS);
-        $response = $this->app->kernel->run(new ServerRequest('GET', '/page/1'));
+        $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/1'));
         self::assertSame(200, $response->getStatusCode());
         self::assertFalse($response->hasHeader('X-Lemonade-Profiler'));
-        self::assertSame(503, $this->app->kernel->run(new ServerRequest('GET', '/_lemonade/profiler'))->getStatusCode());
-        self::assertNull($this->app->container->get(HttpInstrumentation::class)->observer());
+        self::assertSame(503, $this->app()->kernel->run(new ServerRequest('GET', '/_lemonade/profiler'))->getStatusCode());
+        self::assertNull($this->app()->container->get(HttpInstrumentation::class)->observer());
     }
 
     public function testStorageFailurePreservesTheApplicationResponse(): void
     {
-        mkdir($this->app->root . '/storage/writable', 0700, true);
-        file_put_contents($this->app->root . '/storage/writable/profiler', 'occupied');
-        $response = $this->app->kernel->run(new ServerRequest('GET', '/page/1'));
+        mkdir($this->app()->root . '/storage/writable', 0700, true);
+        file_put_contents($this->app()->root . '/storage/writable/profiler', 'occupied');
+        $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/1'));
         self::assertSame(200, $response->getStatusCode());
         self::assertFalse($response->hasHeader('X-Lemonade-Profiler'));
-        self::assertSame(503, $this->app->kernel->run(new ServerRequest('GET', '/_lemonade/profiler'))->getStatusCode());
+        self::assertSame(503, $this->app()->kernel->run(new ServerRequest('GET', '/_lemonade/profiler'))->getStatusCode());
     }
 }
 
