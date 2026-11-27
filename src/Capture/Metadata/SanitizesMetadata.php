@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Lemonade\Profiler\Capture\Metadata;
 
 /**
- * Shares the bounded runtime-text policy across the three metadata sources.
+ * Shares the bounded runtime-text policy across the three metadata sources
  */
 trait SanitizesMetadata
 {
     /**
-     * Rejects runtime metadata that exceeds the display limit or contains unexpected characters.
+     * Rejects runtime metadata that exceeds the display limit or contains unexpected characters
      */
     private static function safe(mixed $value): ?string
     {

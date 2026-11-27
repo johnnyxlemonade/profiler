@@ -7,13 +7,13 @@ namespace Lemonade\Profiler\Tests;
 use Lemonade\Framework\Http\Middleware\MiddlewareStack;
 use Lemonade\Framework\Observability\Http\HttpMetrics;
 use Lemonade\Profiler\Capture\ProfileContext;
-use Lemonade\Profiler\Capture\SqlSanitizer;
+use Lemonade\Profiler\Capture\Query\SqlFingerprintNormalizer;
 use Lemonade\Profiler\Http\ProfilerMiddleware;
 use Lemonade\Profiler\Http\ProfilerResponseDecorator;
-use Lemonade\Profiler\Presentation\ProfilerTimeline;
 use Lemonade\Profiler\Presentation\ProfilerUi;
-use Lemonade\Profiler\Profile;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimeline;
 use Lemonade\Profiler\ProfilerConfig;
+use Lemonade\Profiler\Storage\Serialization\ProfileStorageCodec;
 use Lemonade\Profiler\Tests\Support\TestApplication;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
@@ -203,17 +203,21 @@ PROVIDERS);
     public function testToolbarPayloadSurvivesAttributeEscapingWithoutCreatingMarkup(): void
     {
         $config = new ProfilerConfig();
-        $context = new ProfileContext(config: $config, sanitizer: new SqlSanitizer(), startedNs: hrtime(true));
+        $context = new ProfileContext(config: $config, fingerprintNormalizer: new SqlFingerprintNormalizer(), startedNs: hrtime(true));
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
-        $data = $context->snapshot('GET', 200, null)->toArray();
+        $capturedProfile = $context->snapshot('GET', 200, null);
+        $data = ProfileStorageCodec::toArray($capturedProfile);
         $data['controller'] = '"><script>alert("unsafe")</script>&';
-        $profile = new Profile($data);
+        $profile = ProfileStorageCodec::fromArray(
+            $data,
+            $capturedProfile->getDiagnostics()->getEnvironment(),
+        );
         $ui = new ProfilerUi(new ProfilerTimeline());
         $decorator = new ProfilerResponseDecorator(config: $config, streams: new Psr17Factory(), ui: $ui);
         $result = $decorator->decorate(
             request: new ServerRequest('GET', '/'),
             response: new Response(200, ['Content-Type' => 'TEXT/HTML; charset=UTF-8'], '<html><body>Original</body></html>'),
-            id: $profile->id(),
+            id: $profile->getId(),
             profile: $profile,
         );
         $dom = new \DOMDocument();

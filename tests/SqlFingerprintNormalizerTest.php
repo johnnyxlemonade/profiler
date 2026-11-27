@@ -4,19 +4,24 @@ declare(strict_types=1);
 
 namespace Lemonade\Profiler\Tests;
 
-use Lemonade\Profiler\Capture\SqlSanitizer;
+use Lemonade\Framework\Database\Connection\DatabaseDialect;
+use Lemonade\Profiler\Capture\Query\SqlFingerprintNormalizer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-final class SqlSanitizerTest extends TestCase
+final class SqlFingerprintNormalizerTest extends TestCase
 {
     #[DataProvider('sqlCases')]
     public function testLiteralRemoval(string $sql, ?string $expected): void
     {
-        self::assertSame($expected, (new SqlSanitizer())->sanitize($sql, 4096));
+        self::assertSame($expected, (new SqlFingerprintNormalizer())->normalize($sql, 4096));
     }
 
-    /** @return iterable<string, array{string, string|null}> */
+    /**
+     * Provides representative SQL fingerprint inputs
+     *
+     * @return iterable<string, array{string, string|null}>
+     */
     public static function sqlCases(): iterable
     {
         yield 'bindings' => ['SELECT * FROM users WHERE token = :secret', "SELECT *\nFROM users\nWHERE token = ?"];
@@ -43,14 +48,14 @@ final class SqlSanitizerTest extends TestCase
         $sql = 'SELECT `rental_id`, "secret-value" FROM `cms_rental` WHERE `id` = :id';
         self::assertSame(
             "SELECT `rental_id` , ?\nFROM `cms_rental`\nWHERE `id` = ?",
-            (new SqlSanitizer())->sanitize($sql, 4096, \Lemonade\Framework\Database\Connection\DatabaseDialect::Mysql),
+            (new SqlFingerprintNormalizer())->normalize($sql, 4096, DatabaseDialect::Mysql),
         );
     }
 
     public function testLimitsNeverReturnRawOrTruncatedSql(): void
     {
-        $sanitizer = new SqlSanitizer();
-        self::assertNull($sanitizer->sanitize('SELECT * FROM users', 4));
-        self::assertNull($sanitizer->sanitize(str_repeat('a', 65537), 4096));
+        $normalizer = new SqlFingerprintNormalizer();
+        self::assertNull($normalizer->normalize('SELECT * FROM users', 4));
+        self::assertNull($normalizer->normalize(str_repeat('a', 65537), 4096));
     }
 }

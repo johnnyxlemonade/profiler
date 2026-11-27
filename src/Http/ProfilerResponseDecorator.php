@@ -122,7 +122,7 @@ final readonly class ProfilerResponseDecorator
     {
         $data = json_encode($this->ui->toolbarData($profile), JSON_THROW_ON_ERROR);
         $payload = htmlspecialchars($data, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        return '<script type="module" src="' . ProfilerConfig::PREFIX . '/assets/toolbar.js" data-lemonade-profile="' . $payload . '"></script>';
+        return '<script type="module" src="' . ProfilerConfig::CONFIG_PREFIX . '/assets/toolbar.js" data-lemonade-profile="' . $payload . '"></script>';
     }
 
     /**
@@ -144,7 +144,7 @@ final readonly class ProfilerResponseDecorator
      */
     private function withProfilerHeaders(ResponseInterface $response, string $id, ?Profile $profile): ResponseInterface
     {
-        $response = $response->withHeader('X-Lemonade-Profiler', ProfilerConfig::PREFIX . '/request/' . $id);
+        $response = $response->withHeader('X-Lemonade-Profiler', ProfilerConfig::CONFIG_PREFIX . '/request/' . $id);
         if ($profile !== null) {
             $metadata = json_encode($this->ui->summary($profile), JSON_THROW_ON_ERROR);
             $response = $response->withHeader('X-Lemonade-Profiler-Metrics', rawurlencode($metadata));

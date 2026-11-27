@@ -8,9 +8,10 @@ use Lemonade\Framework\Observability\Http\HttpMetrics;
 use Lemonade\Framework\Observability\Http\Internal\HttpInstrumentation;
 use Lemonade\Framework\View\ViewRendererInterface;
 use Lemonade\Profiler\Capture\ProfileContext;
-use Lemonade\Profiler\Capture\SqlSanitizer;
+use Lemonade\Profiler\Capture\Query\SqlFingerprintNormalizer;
 use Lemonade\Profiler\Presentation\ProfiledViewRenderer;
 use Lemonade\Profiler\ProfilerConfig;
+use Lemonade\Profiler\Storage\Serialization\ProfileStorageCodec;
 use Lemonade\Profiler\Tests\Support\TestApplication;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
@@ -35,7 +36,7 @@ final class LifecycleTest extends TestCase
 
     public function testRendererPreservesResultsDataAndExceptions(): void
     {
-        $context = new ProfileContext(config: new ProfilerConfig(), sanitizer: new SqlSanitizer(), startedNs: hrtime(true));
+        $context = new ProfileContext(config: new ProfilerConfig(), fingerprintNormalizer: new SqlFingerprintNormalizer(), startedNs: hrtime(true));
         $inner = $this->createMock(ViewRendererInterface::class);
         $response = new Response(202, [], 'unchanged');
         $inner->expects(self::once())->method('render')->with('page', ['secret' => 'private'], 202)->willReturn($response);
@@ -51,9 +52,10 @@ final class LifecycleTest extends TestCase
         }
         $context->completed(new HttpMetrics(durationMs: 10.0, phpPeakMemoryBytes: 1024, sqlCount: 0, sqlMs: 0.0));
         $profile = $context->snapshot('GET', 202, null);
-        self::assertSame([true, false], array_column($profile->toArray()['renderings'], 'completed'));
-        self::assertSame([1, 2], array_column($profile->toArray()['renderings'], 'order'));
-        self::assertStringNotContainsString('private', json_encode($profile->toArray(), JSON_THROW_ON_ERROR));
-        self::assertStringNotContainsString('secret', json_encode($profile->toArray(), JSON_THROW_ON_ERROR));
+        $storedProfile = ProfileStorageCodec::toArray($profile);
+        self::assertSame([true, false], array_column($storedProfile['renderings'], 'completed'));
+        self::assertSame([1, 2], array_column($storedProfile['renderings'], 'order'));
+        self::assertStringNotContainsString('private', json_encode($storedProfile, JSON_THROW_ON_ERROR));
+        self::assertStringNotContainsString('secret', json_encode($storedProfile, JSON_THROW_ON_ERROR));
     }
 }

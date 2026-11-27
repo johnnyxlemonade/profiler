@@ -6,13 +6,13 @@ namespace Lemonade\Profiler\Tests;
 
 use Lemonade\Framework\Container\ScopeKind;
 use Lemonade\Profiler\Capture\ProfileContext;
-use Lemonade\Profiler\Capture\SqlSanitizer;
+use Lemonade\Profiler\Capture\Query\SqlFingerprintNormalizer;
 use Lemonade\Profiler\Http\ProfilerMiddleware;
 use Lemonade\Profiler\Http\ProfilerRequestHandler;
 use Lemonade\Profiler\Http\ProfilerResponseDecorator;
-use Lemonade\Profiler\Presentation\ProfilerAssets;
-use Lemonade\Profiler\Presentation\ProfilerTimeline;
+use Lemonade\Profiler\Presentation\Asset\ProfilerAssets;
 use Lemonade\Profiler\Presentation\ProfilerUi;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimeline;
 use Lemonade\Profiler\ProfilerConfig;
 use Lemonade\Profiler\Storage\ProfileStore;
 use Lemonade\Profiler\Tests\Support\TestApplication;
@@ -28,7 +28,7 @@ final class ServiceProviderTest extends TestCase
             foreach ([
                 ProfilerAssets::class, ProfilerTimeline::class, ProfilerUi::class,
                 ProfilerRequestHandler::class, ProfilerResponseDecorator::class,
-                SqlSanitizer::class, ProfilerConfig::class,
+                SqlFingerprintNormalizer::class, ProfilerConfig::class,
             ] as $service) {
                 self::assertFalse($app->container->isBound($service), $service);
                 $first = $app->container->get($service);
@@ -70,13 +70,13 @@ final class ServiceProviderTest extends TestCase
         $app = new TestApplication(config: $config);
         try {
             $ui = new ProfilerUi(new ProfilerTimeline());
-            $sanitizer = new SqlSanitizer();
+            $fingerprintNormalizer = new SqlFingerprintNormalizer();
             $app->container->instance(ProfilerUi::class, $ui);
-            $app->container->instance(SqlSanitizer::class, $sanitizer);
+            $app->container->instance(SqlFingerprintNormalizer::class, $fingerprintNormalizer);
             $app->kernel->bootstrap();
             self::assertSame($config, $app->container->get(ProfilerConfig::class));
             self::assertSame($ui, $app->container->get(ProfilerUi::class));
-            self::assertSame($sanitizer, $app->container->get(SqlSanitizer::class));
+            self::assertSame($fingerprintNormalizer, $app->container->get(SqlFingerprintNormalizer::class));
         } finally {
             $app->close();
         }

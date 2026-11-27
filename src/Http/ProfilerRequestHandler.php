@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Lemonade\Profiler\Http;
 
 use Lemonade\Framework\Http\HttpStatus;
-use Lemonade\Profiler\Presentation\ProfilerAssets;
+use Lemonade\Framework\Http\Request\HttpMethod;
+use Lemonade\Profiler\History\ProfileHistoryCursor;
+use Lemonade\Profiler\History\ProfileHistoryFilter;
+use Lemonade\Profiler\History\ProfileHistoryQuery;
+use Lemonade\Profiler\Presentation\Asset\ProfilerAssets;
 use Lemonade\Profiler\Presentation\ProfilerTranslator;
 use Lemonade\Profiler\Presentation\ProfilerUi;
 use Lemonade\Profiler\ProfilerConfig;
@@ -49,9 +53,9 @@ final readonly class ProfilerRequestHandler implements RequestHandlerInterface
         if (!in_array($request->getMethod(), ['GET', 'HEAD'], true)) {
             return $this->response(HttpStatus::METHOD_NOT_ALLOWED, $translator->translate('errors.method_not_allowed'))->withHeader('Allow', 'GET, HEAD');
         }
-        $path = substr($request->getUri()->getPath(), strlen(ProfilerConfig::PREFIX));
+        $path = substr($request->getUri()->getPath(), strlen(ProfilerConfig::CONFIG_PREFIX));
         $response = match (true) {
-            $path === '' || $path === '/' => $this->history($translator),
+            $path === '' || $path === '/' => $this->history($translator, $query),
             str_starts_with($path, '/assets/') => $this->asset(
                 name: substr($path, strlen('/assets/')),
                 translator: $translator,
@@ -67,19 +71,57 @@ final readonly class ProfilerRequestHandler implements RequestHandlerInterface
 
     /**
      * Reads retained snapshots before rendering the history page; storage failures become 503.
+     *
+     * @param array<array-key, mixed> $query
      */
-    private function history(ProfilerTranslator $translator): ResponseInterface
+    private function history(ProfilerTranslator $translator, array $query): ResponseInterface
     {
         try {
-            $profiles = $this->store->history();
+            $page = $this->store->historyPage($this->historyQuery($query));
         } catch (Throwable) {
             return $this->storageUnavailable($translator);
         }
 
         return $this->response(
             status: HttpStatus::OK,
-            body: $this->ui->history($profiles, $translator->locale()),
+            body: $this->ui->history($page, $translator->locale()),
+            allowForms: true,
             allowScripts: true,
+        );
+    }
+
+    /**
+     * Converts untrusted URL values into one bounded cursor history query
+     *
+     * @param array<array-key, mixed> $query
+     */
+    private function historyQuery(array $query): ProfileHistoryQuery
+    {
+        $search = is_string($query['search'] ?? null) ? trim($query['search']) : '';
+        if (strlen($search) > 200 || !mb_check_encoding($search, 'UTF-8')) {
+            $search = '';
+        }
+
+        $statusValue = $query['status'] ?? null;
+        $status = is_string($statusValue) && preg_match('/^[1-5][0-9]{2}$/D', $statusValue) === 1
+            ? HttpStatus::tryFrom((int) $statusValue)
+            : null;
+
+        $methodValue = $query['method'] ?? null;
+        $method = is_string($methodValue) ? HttpMethod::tryFrom(strtoupper(trim($methodValue))) : null;
+
+        $periodValue = $query['period'] ?? null;
+        $period = is_string($periodValue) && in_array($periodValue, ['15', '30', '60'], true)
+            ? (int) $periodValue
+            : null;
+        $before = ProfileHistoryCursor::parse($query['before'] ?? null);
+        $after = $before === null ? ProfileHistoryCursor::parse($query['after'] ?? null) : null;
+
+        return new ProfileHistoryQuery(
+            filter: new ProfileHistoryFilter($search, $status, $method, $period),
+            anchor: ProfileHistoryCursor::parse($query['anchor'] ?? null),
+            before: $before,
+            after: $after,
         );
     }
 
@@ -89,26 +131,23 @@ final readonly class ProfilerRequestHandler implements RequestHandlerInterface
     private function detail(string $id, ProfilerTranslator $translator): ResponseInterface
     {
         try {
-            $profiles = $this->store->history();
+            $profile = $this->store->find($id);
+            $history = $this->store->history();
         } catch (Throwable) {
             return $this->storageUnavailable($translator);
         }
 
-        $profile = null;
-        foreach ($profiles as $candidate) {
-            if ($candidate->id() === $id) {
-                $profile = $candidate;
-                break;
-            }
-        }
-
         return $profile === null
             ? $this->response(HttpStatus::NOT_FOUND, $translator->translate('errors.profile_unavailable'))
-            : $this->response(HttpStatus::OK, $this->ui->profile($profile, $translator->locale(), $profiles));
+            : $this->response(
+                HttpStatus::OK,
+                $this->ui->profile($profile, $translator->locale(), $history),
+                allowScripts: true,
+            );
     }
 
     /**
-     * Serves only package assets named in the fixed allowlist.
+     * Serves only package assets named in the fixed allowlist
      */
     private function asset(string $name, ProfilerTranslator $translator): ResponseInterface
     {
@@ -119,8 +158,8 @@ final readonly class ProfilerRequestHandler implements RequestHandlerInterface
 
         return $this->response(
             status: HttpStatus::OK,
-            body: $asset['content'],
-            type: $asset['type'],
+            body: $asset->getContent(),
+            type: $asset->getContentType(),
         );
     }
 
@@ -143,11 +182,16 @@ final readonly class ProfilerRequestHandler implements RequestHandlerInterface
     /**
      * Applies the same private-resource security headers to every handler response.
      */
-    private function response(HttpStatus $status, string $body, string $type = 'text/html; charset=utf-8', bool $allowScripts = false): ResponseInterface
-    {
+    private function response(
+        HttpStatus $status,
+        string $body,
+        string $type = 'text/html; charset=utf-8',
+        bool $allowForms = false,
+        bool $allowScripts = false,
+    ): ResponseInterface {
         $csp = "default-src 'none'; style-src 'self'; img-src 'self';"
             . ($allowScripts ? " script-src 'self';" : '')
-            . " frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+            . " frame-ancestors 'self'; base-uri 'none'; form-action " . ($allowForms ? "'self'" : "'none'");
         return $this->responses->createResponse($status->value)
             ->withHeader('Content-Type', $type)
             ->withHeader('Cache-Control', 'no-store')

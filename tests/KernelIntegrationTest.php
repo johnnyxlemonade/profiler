@@ -6,12 +6,13 @@ namespace Lemonade\Profiler\Tests;
 
 use Lemonade\Framework\Core\Context\Environment;
 use Lemonade\Framework\Observability\Http\Internal\HttpInstrumentation;
+use Lemonade\Profiler\Capture\Query\CapturedQuery;
 use Lemonade\Profiler\Http\ProfilerMiddleware;
 use Lemonade\Profiler\Http\ProfilerRequestHandler;
 use Lemonade\Profiler\Presentation\ProfilerUi;
-use Lemonade\Profiler\Profile;
 use Lemonade\Profiler\ProfilerConfig;
 use Lemonade\Profiler\Storage\ProfileStore;
+use Lemonade\Profiler\Storage\Serialization\ProfileStorageCodec;
 use Lemonade\Profiler\Tests\Support\TestApplication;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\ServerRequest;
@@ -37,7 +38,7 @@ final class KernelIntegrationTest extends TestCase
         return $this->app ??= new TestApplication();
     }
 
-    public function testRealKernelCapturesIsolatedRequestsWithoutSensitiveData(): void
+    public function testRealKernelCapturesSqlDiagnosticsWithoutRequestSecrets(): void
     {
         $request = (new ServerRequest('GET', '/page/secret-route?token=secret-query', [
             'Authorization' => 'Bearer secret-auth',
@@ -48,30 +49,77 @@ final class KernelIntegrationTest extends TestCase
         self::assertSame(200, $first->getStatusCode());
         self::assertSame(200, $second->getStatusCode());
         self::assertNotSame($first->getHeaderLine('X-Lemonade-Profiler'), $second->getHeaderLine('X-Lemonade-Profiler'));
-        $profiles = $this->app()->container->get(ProfileStore::class)->history();
-        self::assertCount(2, $profiles);
-        foreach ($profiles as $profile) {
-            $diagnostics = $profile->toArray()['diagnostics'] ?? [];
+        $store = $this->app()->container->get(ProfileStore::class);
+        $summaries = $store->history();
+        self::assertCount(2, $summaries);
+        $storage = $this->app()->root . '/storage/writable/profiler';
+        $historyLines = file($storage . '/history.ldjson', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        self::assertIsArray($historyLines);
+        self::assertCount(2, $historyLines);
+        foreach ($historyLines as $historyLine) {
+            self::assertIsArray(json_decode($historyLine, true, 16, JSON_THROW_ON_ERROR));
+        }
+        $environmentFiles = glob($storage . '/environments/*.json');
+        self::assertIsArray($environmentFiles);
+        self::assertCount(1, $environmentFiles);
+        $environmentData = json_decode((string) file_get_contents($environmentFiles[0]), true, 32, JSON_THROW_ON_ERROR);
+        self::assertIsArray($environmentData);
+        self::assertArrayHasKey('server', $environmentData);
+        self::assertArrayHasKey('composer', $environmentData);
+        $profileSegments = glob($storage . '/profiles/*.ldjson');
+        self::assertIsArray($profileSegments);
+        self::assertCount(1, $profileSegments);
+        $profileLines = file($profileSegments[0], FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        self::assertIsArray($profileLines);
+        self::assertCount(2, $profileLines);
+        foreach ($summaries as $summary) {
+            $profile = $store->find($summary->getId());
+            self::assertNotNull($profile);
+            $storedProfile = ProfileStorageCodec::toArray($profile);
+            $diagnostics = $profile->getDiagnostics()->getSections();
             self::assertNotEmpty($diagnostics);
             self::assertArrayHasKey('session', $diagnostics);
-            self::assertSame(PHP_VERSION, $diagnostics['server']['values']['php_version']);
-            self::assertNotEmpty($diagnostics['composer']['entries']);
-            self::assertSame(2, $profile->toArray()['sql_count']);
-            self::assertCount(2, $profile->toArray()['queries']);
-            self::assertCount(1, $profile->toArray()['renderings']);
-            self::assertSame('page', $profile->toArray()['renderings'][0]['template']);
-            self::assertTrue($profile->toArray()['renderings'][0]['completed']);
-            self::assertSame('fixture.page', $profile->toArray()['route']);
-            self::assertSame('/page/{id}', $profile->toArray()['path']);
-            self::assertGreaterThan(0, $profile->toArray()['duration_ms']);
-            self::assertGreaterThan(0, $profile->toArray()['peak_bytes']);
-            $json = file_get_contents($this->app()->root . '/storage/writable/profiler/' . $profile->id() . '.json');
-            self::assertIsString($json);
-            self::assertStringNotContainsString('secret-', $json);
-            self::assertSame([['name' => 'value', 'type' => 'string']], $profile->toArray()['queries'][0]['bindings']);
-            $source = $profile->toArray()['queries'][0]['source'];
+            self::assertSame(PHP_VERSION, $profile->getDiagnostics()->getServer()?->getPhpVersion());
+            self::assertNotEmpty($diagnostics['composer']->getEntries());
+            self::assertSame(2, $storedProfile['sql_count']);
+            self::assertCount(2, $storedProfile['queries']);
+            self::assertCount(1, $storedProfile['renderings']);
+            self::assertSame('page', $storedProfile['renderings'][0]['template']);
+            self::assertTrue($storedProfile['renderings'][0]['completed']);
+            self::assertSame('fixture.page', $storedProfile['route']);
+            self::assertSame('/page/{id}', $storedProfile['path']);
+            self::assertGreaterThan(0, $storedProfile['duration_ms']);
+            self::assertGreaterThan(0, $storedProfile['peak_bytes']);
+            $segment = file_get_contents(sprintf(
+                '%s/profiles/%s.ldjson',
+                $storage,
+                $summary->getRecordLocation()->getSegment(),
+            ));
+            self::assertIsString($segment);
+            $json = substr(
+                $segment,
+                $summary->getRecordLocation()->getOffset(),
+                $summary->getRecordLocation()->getLength(),
+            );
+            $profileData = json_decode($json, true, 32, JSON_THROW_ON_ERROR);
+            self::assertIsArray($profileData);
+            self::assertSame(['session'], array_keys($profileData['diagnostics']));
+            self::assertSame($summary->getEnvironmentId(), $profileData['environment_id']);
+            self::assertStringContainsString('secret-binding', $json);
+            self::assertStringContainsString('secret-literal', $json);
+            foreach (['secret-auth', 'secret-cookie', 'secret-query', 'secret-body', 'secret-form', 'secret-template'] as $requestSecret) {
+                self::assertStringNotContainsString($requestSecret, $json);
+            }
+            self::assertSame([[
+                'position' => 1,
+                'name' => 'value',
+                'type' => 'string',
+                'value' => 'secret-binding',
+                'unavailable_reason' => null,
+            ]], $storedProfile['queries'][0]['bindings']);
+            $source = $profile->getQueries()[0]->getSource();
             self::assertNotNull($source);
-            self::assertSame('page', $source['method']);
+            self::assertSame('page', $source->getMethod());
         }
         self::assertNull($this->app()->container->get(HttpInstrumentation::class)->observer());
     }
@@ -79,25 +127,56 @@ final class KernelIntegrationTest extends TestCase
     public function testToolbarMetadataUsesStoredTotalsAndContainsNoRequestSecrets(): void
     {
         $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/secret-id?token=secret-token'));
-        $profile = $this->app()->container->get(ProfileStore::class)->history()[0];
+        $store = $this->app()->container->get(ProfileStore::class);
+        $summary = $store->history()[0];
+        $profile = $store->find($summary->getId());
+        self::assertNotNull($profile);
         $json = rawurldecode($response->getHeaderLine('X-Lemonade-Profiler-Metrics'));
         $metadata = json_decode($json, true, 32, JSON_THROW_ON_ERROR);
         self::assertIsArray($metadata);
         self::assertSame(['id', 'method', 'status', 'route', 'path', 'duration_ms', 'peak_bytes', 'sql_count', 'sql_ms'], array_keys($metadata));
+        $storedProfile = ProfileStorageCodec::toArray($profile);
         foreach ($metadata as $key => $value) {
-            self::assertEquals($profile->toArray()[$key], $value);
+            self::assertEquals($storedProfile[$key], $value);
         }
         self::assertStringNotContainsString('secret-', $json);
         self::assertFalse($response->hasHeader('X-Lemonade-Time-Ms'));
         $toolbar = $this->app()->container->get(ProfilerUi::class)->toolbarData($profile);
-        self::assertSame($profile->toArray()['diagnostics']['server']['values']['php_version'] ?? null, $toolbar['server']['php_version']);
-        self::assertSame($profile->toArray()['diagnostics']['server']['values']['web_server'] ?? null, $toolbar['server']['web_server']);
+        $serverMetadata = $profile->getDiagnostics()->getServer();
+        self::assertNotNull($serverMetadata);
+        self::assertSame($serverMetadata->getPhpVersion(), $toolbar['server']['php_version']);
+        self::assertSame($serverMetadata->getWebServer(), $toolbar['server']['web_server']);
         self::assertCount(9, $toolbar['server']);
         self::assertArrayNotHasKey('diagnostics', $toolbar);
-        $durations = array_column($profile->toArray()['queries'], 'elapsed_ms');
+        $durations = array_map(
+            static fn(CapturedQuery $query): float => $query->getElapsedMs(),
+            $profile->getQueries(),
+        );
         self::assertNotEmpty($durations);
         self::assertSame(max(0.0, ...$durations), $toolbar['longest']['elapsed_ms']);
-        self::assertStringNotContainsString('secret-', json_encode($toolbar, JSON_THROW_ON_ERROR));
+        self::assertContains($toolbar['longest']['sql'], [
+            "SELECT 'secret-binding' AS value",
+            "SELECT 'secret-literal' AS value",
+        ]);
+    }
+
+    public function testDisabledProfilerDoesNotCreateQueryCaptureOrTraceStorage(): void
+    {
+        $app = new TestApplication(
+            config: new ProfilerConfig(enabled: false),
+            earlyObserver: true,
+        );
+
+        try {
+            $response = $app->kernel->run(new ServerRequest('GET', '/page/disabled'));
+
+            self::assertSame(200, $response->getStatusCode());
+            self::assertFalse($response->hasHeader('X-Lemonade-Profiler'));
+            self::assertNull($app->container->get(HttpInstrumentation::class)->observer());
+            self::assertDirectoryDoesNotExist($app->root . '/storage/writable/profiler');
+        } finally {
+            $app->close();
+        }
     }
 
     public function testHeadersAndProfilerShareTotalsIncludingBootstrapAndMiddlewareUnwind(): void
@@ -118,9 +197,12 @@ config:
 PROVIDERS);
         $response = $this->app()->kernel->run(new ServerRequest('GET', '/page/shared'));
         self::assertSame(200, $response->getStatusCode());
-        $profiles = $this->app()->container->get(ProfileStore::class)->history();
-        self::assertCount(1, $profiles);
-        $data = $profiles[0]->toArray();
+        $store = $this->app()->container->get(ProfileStore::class);
+        $summaries = $store->history();
+        self::assertCount(1, $summaries);
+        $profile = $store->find($summaries[0]->getId());
+        self::assertNotNull($profile);
+        $data = ProfileStorageCodec::toArray($profile);
         self::assertSame(4, $data['sql_count']);
         self::assertCount(4, $data['queries']);
         self::assertSame(array_sum(array_column($data['queries'], 'elapsed_ms')), $data['sql_ms']);
@@ -143,12 +225,18 @@ PROVIDERS);
         self::assertTrue($health->hasHeader('X-Lemonade-Profiler'));
         $missing = $this->app()->kernel->run(new ServerRequest('GET', '/missing'));
         self::assertSame(404, $missing->getStatusCode());
-        $profiles = $this->app()->container->get(ProfileStore::class)->history();
-        self::assertCount(2, $profiles);
-        $snapshots = array_map(static fn(Profile $profile): array => $profile->toArray(), $profiles);
+        $store = $this->app()->container->get(ProfileStore::class);
+        $summaries = $store->history();
+        self::assertCount(2, $summaries);
+        $snapshots = [];
+        foreach ($summaries as $summary) {
+            $profile = $store->find($summary->getId());
+            self::assertNotNull($profile);
+            $snapshots[] = ProfileStorageCodec::toArray($profile);
+        }
         self::assertSame([404, 200], array_column($snapshots, 'status'));
         self::assertSame([0, 0], array_column($snapshots, 'sql_count'));
-        self::assertNotContains('bootstrap_started', array_column($profiles[1]->toArray()['marks'], 'name'));
+        self::assertNotContains('bootstrap_started', array_column($snapshots[1]['marks'], 'name'));
     }
 
     public function testProfilerResourcesDoNotCreateProfiles(): void
@@ -162,7 +250,7 @@ PROVIDERS);
             '/_lemonade/profiler/assets/toolbar.css' => 'text/css; charset=utf-8',
             '/_lemonade/profiler/assets/symbol.svg' => 'image/svg+xml',
         ];
-        foreach (['toolbar.js', 'profiler-toolbar.js', 'request-monitor.js', 'icons.js', 'format.js', 'history-filters.js'] as $name) {
+        foreach (['toolbar.js', 'profiler-toolbar.js', 'request-monitor.js', 'profiler-theme.js', 'history-controls.js', 'icons.js', 'format.js'] as $name) {
             $resources['/_lemonade/profiler/assets/' . $name] = 'text/javascript; charset=utf-8';
         }
         foreach ($resources as $path => $type) {
@@ -176,9 +264,11 @@ PROVIDERS);
             self::assertStringContainsString("img-src 'self'", $resource->getHeaderLine('Content-Security-Policy'));
             if ($path === '/_lemonade/profiler') {
                 self::assertStringContainsString("script-src 'self'", $resource->getHeaderLine('Content-Security-Policy'));
+                self::assertStringContainsString("form-action 'self'", $resource->getHeaderLine('Content-Security-Policy'));
             }
             if ($path === $detail) {
-                self::assertStringNotContainsString('script-src', $resource->getHeaderLine('Content-Security-Policy'));
+                self::assertStringContainsString("script-src 'self'", $resource->getHeaderLine('Content-Security-Policy'));
+                self::assertStringContainsString("form-action 'none'", $resource->getHeaderLine('Content-Security-Policy'));
             }
             self::assertFalse($resource->hasHeader('X-Lemonade-Profiler'));
             if (str_contains($path, '/assets/')) {
@@ -222,7 +312,7 @@ PROVIDERS);
             config: $this->app()->container->get(ProfilerConfig::class),
             store: $this->app()->container->get(ProfileStore::class),
             ui: $this->app()->container->get(ProfilerUi::class),
-            assets: $this->app()->container->get(\Lemonade\Profiler\Presentation\ProfilerAssets::class),
+            assets: $this->app()->container->get(\Lemonade\Profiler\Presentation\Asset\ProfilerAssets::class),
             responses: $this->app()->container->get(ResponseFactoryInterface::class),
             streams: $streams,
         );
@@ -245,8 +335,14 @@ PROVIDERS);
         $error = $this->app()->kernel->run(new ServerRequest('GET', '/error'));
         self::assertSame(500, $error->getStatusCode());
         $this->app()->kernel->run(new ServerRequest('GET', '/page/clean'));
-        $profiles = $this->app()->container->get(ProfileStore::class)->history();
-        $snapshots = array_map(static fn(Profile $profile): array => $profile->toArray(), $profiles);
+        $store = $this->app()->container->get(ProfileStore::class);
+        $summaries = $store->history();
+        $snapshots = [];
+        foreach ($summaries as $summary) {
+            $profile = $store->find($summary->getId());
+            self::assertNotNull($profile);
+            $snapshots[] = ProfileStorageCodec::toArray($profile);
+        }
         self::assertSame([2, 1], array_column($snapshots, 'sql_count'));
         self::assertStringNotContainsString('secret-exception', json_encode($snapshots, JSON_THROW_ON_ERROR));
     }
@@ -332,7 +428,7 @@ YAML);
             self::assertTrue($response->hasHeader('X-Lemonade-Profiler'));
             self::assertTrue($response->hasHeader('X-Lemonade-Profiler-Metrics'));
             self::assertFalse($application->container->isBound(ProfileStore::class));
-            $profiles = glob($application->root . '/storage/writable/profiler/*.json');
+            $profiles = glob($application->root . '/storage/writable/profiler/profiles/*.ldjson');
             self::assertIsArray($profiles);
             self::assertCount(1, $profiles);
             $json = file_get_contents($profiles[0]);
@@ -349,16 +445,20 @@ YAML);
         $application = new TestApplication(earlyObserver: true);
         try {
             self::assertSame(200, $application->kernel->run(new ServerRequest('GET', '/page/1'))->getStatusCode());
-            $profiles = $application->container->get(ProfileStore::class)->history();
-            self::assertCount(1, $profiles);
-            self::assertSame(2, $profiles[0]->toArray()['sql_count']);
-            self::assertContains('configuration_loaded', array_column($profiles[0]->toArray()['marks'], 'name'));
+            $store = $application->container->get(ProfileStore::class);
+            $summaries = $store->history();
+            self::assertCount(1, $summaries);
+            $profile = $store->find($summaries[0]->getId());
+            self::assertNotNull($profile);
+            $storedProfile = ProfileStorageCodec::toArray($profile);
+            self::assertSame(2, $storedProfile['sql_count']);
+            self::assertContains('configuration_loaded', array_column($storedProfile['marks'], 'name'));
         } finally {
             $application->close();
         }
     }
 
-    public function testDisabledProfilerHasNoCaptureHeadersToolbarOrEndpointsInAnyEnvironment(): void
+    public function testDisabledProfilerHasNoObserverQueryTracingHeadersToolbarOrEndpoints(): void
     {
         foreach ([Environment::Development, Environment::Production] as $environment) {
             foreach ([false, true] as $debug) {

@@ -2,19 +2,19 @@
 
 declare(strict_types=1);
 
-namespace Lemonade\Profiler\Capture;
+namespace Lemonade\Profiler\Capture\Query;
 
 use Lemonade\Framework\Database\Connection\DatabaseDialect;
 
 /**
- * Lexes a conservative SQL subset; ambiguous syntax never returns raw text.
+ * Normalizes a conservative SQL subset exclusively for stable query fingerprints
  */
-final readonly class SqlSanitizer
+final readonly class SqlFingerprintNormalizer
 {
     /**
-     * Removes literals, placeholders and comments; preserves simple dialect-specific identifiers.
+     * Replaces literals and placeholders without modifying captured raw SQL
      */
-    public function sanitize(string $sql, int $maxLength, ?DatabaseDialect $dialect = null): ?string
+    public function normalize(string $sql, int $maxLength, ?DatabaseDialect $dialect = null): ?string
     {
         if (strlen($sql) > 65536 || preg_match('/[^\x09\x0A\x0D\x20-\x7E]/', $sql) !== 0) {
             return null;
@@ -25,7 +25,7 @@ final readonly class SqlSanitizer
         for ($i = 0; $i < $length;) {
             $char = $sql[$i];
             if (ctype_space($char)) {
-                $i++;
+                ++$i;
                 continue;
             }
             if (substr($sql, $i, 2) === '--' || $char === '#') {
@@ -47,13 +47,13 @@ final readonly class SqlSanitizer
                 $closed = false;
                 while ($i < $length) {
                     if ($sql[$i] === '\\') {
-                        return null; // Escaping depends on dialect and session SQL modes.
+                        return null;
                     }
                     if ($sql[$i++] !== $quote) {
                         continue;
                     }
                     if ($i < $length && $sql[$i] === $quote) {
-                        $i++;
+                        ++$i;
                         continue;
                     }
                     $closed = true;
@@ -65,7 +65,9 @@ final readonly class SqlSanitizer
                 $content = substr($sql, $start, $i - $start - 1);
                 $identifier = ($char === '`' && in_array($dialect, [DatabaseDialect::Mysql, DatabaseDialect::Sqlite], true))
                     || ($char === '[' && in_array($dialect, [DatabaseDialect::Sqlite, DatabaseDialect::Odbc], true));
-                $tokens[] = $identifier && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $content) === 1 ? $char . $content . $quote : '?';
+                $tokens[] = $identifier && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $content) === 1
+                    ? $char . $content . $quote
+                    : '?';
                 continue;
             }
             if ($char === '$' || $char === '\\' || $char === '@') {
@@ -96,8 +98,8 @@ final readonly class SqlSanitizer
                 }
                 $word = $match[0];
                 $i += strlen($word);
-                // Dialect-specific prefixed literals must not expose their payload.
-                if (in_array(strtoupper($word), ['E', 'Q', 'NQ', 'U'], true) && in_array($sql[$i] ?? '', ["'", '&'], true)) {
+                if (in_array(strtoupper($word), ['E', 'Q', 'NQ', 'U'], true)
+                    && in_array($sql[$i] ?? '', ["'", '&'], true)) {
                     return null;
                 }
                 $tokens[] = in_array(strtoupper($word), ['TRUE', 'FALSE', 'NULL'], true) ? '?' : $word;
@@ -112,11 +114,12 @@ final readonly class SqlSanitizer
                 return null;
             }
             $tokens[] = $char;
-            $i++;
+            ++$i;
         }
 
         $result = implode(' ', $tokens);
         $result = preg_replace('/\s+(FROM|WHERE|(?:INNER|LEFT|RIGHT|FULL|CROSS) JOIN|JOIN|GROUP BY|ORDER BY|HAVING|LIMIT|OFFSET|VALUES|SET|RETURNING)\b/i', "\n$1", $result) ?? $result;
+
         return $result !== '' && strlen($result) <= $maxLength ? $result : null;
     }
 }

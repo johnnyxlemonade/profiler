@@ -6,15 +6,18 @@ namespace Lemonade\Profiler\Tests;
 
 use Composer\InstalledVersions;
 use Lemonade\Framework\Observability\Http\HttpMetrics;
+use Lemonade\Profiler\Capture\Metadata\CapturedMetadataEntry;
+use Lemonade\Profiler\Capture\Metadata\CapturedMetadataValue;
 use Lemonade\Profiler\Capture\Metadata\ComposerMetadata;
 use Lemonade\Profiler\Capture\Metadata\ServerMetadata;
 use Lemonade\Profiler\Capture\Metadata\SessionMetadata;
 use Lemonade\Profiler\Capture\ProfileContext;
-use Lemonade\Profiler\Capture\SqlSanitizer;
-use Lemonade\Profiler\Presentation\ProfilerTimeline;
+use Lemonade\Profiler\Capture\Query\SqlFingerprintNormalizer;
 use Lemonade\Profiler\Presentation\ProfilerUi;
-use Lemonade\Profiler\Profile;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimeline;
 use Lemonade\Profiler\ProfilerConfig;
+use Lemonade\Profiler\Storage\Serialization\ProfileEnvironmentStorageCodec;
+use Lemonade\Profiler\Storage\Serialization\ProfileStorageCodec;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
@@ -26,14 +29,14 @@ final class RuntimeMetadataTest extends TestCase
     public function testNativeSessionObservationDoesNotStartCloseOrExposeSession(): void
     {
         self::assertSame(PHP_SESSION_NONE, session_status());
-        self::assertSame('inactive', SessionMetadata::capture()['values']['status']);
-        self::assertNull(SessionMetadata::capture()['values']['items']);
+        self::assertSame('inactive', SessionMetadata::capture()->getStatus());
+        self::assertNull(SessionMetadata::capture()->getItems());
         self::assertSame(PHP_SESSION_NONE, session_status());
         session_start(['use_cookies' => false, 'cache_limiter' => '']);
         $_SESSION = ['secret-key' => 'secret-value'];
         $id = session_id();
         self::assertIsString($id);
-        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context = new ProfileContext(new ProfilerConfig(), new SqlFingerprintNormalizer(), hrtime(true));
         $context->captureSession();
         self::assertSame(PHP_SESSION_ACTIVE, session_status());
         self::assertSame($id, session_id());
@@ -41,15 +44,21 @@ final class RuntimeMetadataTest extends TestCase
         session_write_close();
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
         $profile = $context->snapshot('GET', 200, null);
-        $diagnostics = $profile->toArray()['diagnostics'] ?? [];
+        $diagnostics = $profile->getDiagnostics()->getSections();
         self::assertNotEmpty($diagnostics);
-        self::assertSame('active', $diagnostics['session']['values']['status']);
-        self::assertSame('1', $diagnostics['session']['values']['items']);
-        $json = json_encode($profile->toArray(), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        self::assertInstanceOf(SessionMetadata::class, $diagnostics['session']);
+        self::assertContainsOnlyInstancesOf(CapturedMetadataValue::class, $diagnostics['session']->getValues());
+        $sessionMetadata = $profile->getDiagnostics()->getSession();
+        self::assertNotNull($sessionMetadata);
+        self::assertSame('active', $sessionMetadata->getStatus());
+        self::assertSame('1', $sessionMetadata->getItems());
+        $json = json_encode(ProfileStorageCodec::toArray($profile), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
         self::assertStringNotContainsString($id, $json);
         self::assertStringNotContainsString('secret-', $json);
-        self::assertNotNull(Profile::decode($json));
-        self::assertSame('inactive', SessionMetadata::capture()['values']['status']);
+        $decoded = ProfileStorageCodec::decode($json, $profile->getDiagnostics()->getEnvironment());
+        self::assertNotNull($decoded);
+        self::assertInstanceOf(SessionMetadata::class, $decoded->getDiagnostics()->getSession());
+        self::assertSame('inactive', SessionMetadata::capture()->getStatus());
     }
 
     public function testFrameworkSessionIsObservedWithoutReadingOrChangingIt(): void
@@ -59,60 +68,67 @@ final class RuntimeMetadataTest extends TestCase
         foreach (['start', 'has', 'get', 'set', 'remove', 'clear', 'destroy', 'regenerate'] as $method) {
             $session->expects(self::never())->method($method);
         }
-        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context = new ProfileContext(new ProfilerConfig(), new SqlFingerprintNormalizer(), hrtime(true));
         $context->observeSession($session);
         $context->captureSession();
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
-        $diagnostics = $context->snapshot('GET', 200, null)->toArray()['diagnostics'] ?? [];
-        self::assertSame('active', $diagnostics['session']['values']['status']);
-        self::assertNull($diagnostics['session']['values']['items']);
+        $sessionMetadata = $context->snapshot('GET', 200, null)->getDiagnostics()->getSession();
+        self::assertNotNull($sessionMetadata);
+        self::assertSame('active', $sessionMetadata->getStatus());
+        self::assertNull($sessionMetadata->getItems());
     }
 
     public function testRuntimeUsesBoundedInstalledMetadataWithoutServerSecrets(): void
     {
         $server = ServerMetadata::capture('dev', 'nginx/1.26.3 secret-host /private/path');
-        self::assertSame('nginx/1.26.3', $server['values']['web_server']);
-        self::assertStringNotContainsString('secret-host', json_encode($server, JSON_THROW_ON_ERROR));
-        self::assertSame(PHP_VERSION, $server['values']['php_version']);
-        self::assertSame(PHP_SAPI, $server['values']['php_sapi']);
-        self::assertNotEmpty($server['entries']);
-        $composer = ComposerMetadata::capture();
-        self::assertSame(InstalledVersions::getRootPackage()['name'], $composer['values']['application']);
-        self::assertLessThanOrEqual(500, count($composer['entries']));
-        foreach ($composer['entries'] as $entry) {
-            self::assertSame(InstalledVersions::getPrettyVersion($entry['name']), $entry['version']);
-            self::assertSame(['name', 'version', 'dependency'], array_keys($entry));
+        self::assertSame('nginx/1.26.3', $server->getWebServer());
+        self::assertSame(PHP_VERSION, $server->getPhpVersion());
+        self::assertSame(PHP_SAPI, $server->getPhpSapi());
+        self::assertNotEmpty($server->getEntries());
+        self::assertContainsOnlyInstancesOf(CapturedMetadataEntry::class, $server->getEntries());
+        foreach ($server->getValues() as $value) {
+            self::assertStringNotContainsString('secret-host', $value->getValue() ?? '');
+            self::assertStringNotContainsString(dirname(__DIR__), $value->getValue() ?? '');
         }
-        self::assertStringNotContainsString(dirname(__DIR__), json_encode([$server, $composer], JSON_THROW_ON_ERROR));
+        $composer = ComposerMetadata::capture();
+        self::assertSame(InstalledVersions::getRootPackage()['name'], $composer->getApplication());
+        self::assertLessThanOrEqual(500, count($composer->getEntries()));
+        foreach ($composer->getEntries() as $entry) {
+            self::assertSame(InstalledVersions::getPrettyVersion($entry->getName()), $entry->getVersion());
+            self::assertStringNotContainsString(dirname(__DIR__), $entry->getName());
+            self::assertStringNotContainsString(dirname(__DIR__), $entry->getVersion() ?? '');
+        }
     }
 
     public function testComposerClassifiesOnlyAgainstTheVerifiedApplicationRoot(): void
     {
         $classified = ComposerMetadata::capture(dirname(__DIR__));
-        self::assertSame('available', $classified['values']['dependency_classification']);
-        $byName = array_column($classified['entries'], 'dependency', 'name');
+        self::assertSame('available', $classified->getDependencyClassification());
+        $byName = [];
+        foreach ($classified->getEntries() as $entry) {
+            $byName[$entry->getName()] = $entry->getDependency();
+        }
         self::assertSame('direct', $byName['johnnyxlemonade/framework']);
         self::assertSame('development', $byName['phpunit/phpunit']);
         self::assertSame('transitive', $byName['psr/container']);
-        self::assertArrayNotHasKey('composer_version', $classified['values']);
 
         $unverified = ComposerMetadata::capture(sys_get_temp_dir());
-        self::assertNull($unverified['values']['dependency_classification']);
-        foreach ($unverified['entries'] as $entry) {
-            self::assertNull($entry['dependency']);
+        self::assertNull($unverified->getDependencyClassification());
+        foreach ($unverified->getEntries() as $entry) {
+            self::assertNull($entry->getDependency());
         }
     }
 
     public function testMissingAndUnsafeServerValuesRemainUnavailable(): void
     {
         $server = ServerMetadata::capture(str_repeat('x', 161), 'internal-host /private/path');
-        self::assertNull($server['values']['environment']);
-        self::assertNull($server['values']['web_server']);
-        self::assertLessThanOrEqual(256, count($server['entries']));
-        self::assertNull(ServerMetadata::capture("dev\nSECRET=value")['values']['environment']);
-        self::assertNull(ServerMetadata::capture('/private/path')['values']['environment']);
+        self::assertNull($server->getEnvironment());
+        self::assertNull($server->getWebServer());
+        self::assertLessThanOrEqual(256, count($server->getEntries()));
+        self::assertNull(ServerMetadata::capture("dev\nSECRET=value")->getEnvironment());
+        self::assertNull(ServerMetadata::capture('/private/path')->getEnvironment());
 
-        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context = new ProfileContext(new ProfilerConfig(), new SqlFingerprintNormalizer(), hrtime(true));
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
         $toolbar = (new ProfilerUi(new ProfilerTimeline()))->toolbarData($context->snapshot('GET', 200, null));
         self::assertSame([
@@ -124,30 +140,90 @@ final class RuntimeMetadataTest extends TestCase
 
     public function testStoredDiagnosticsRejectInvalidKeysValuesAndLimits(): void
     {
-        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context = new ProfileContext(new ProfilerConfig(), new SqlFingerprintNormalizer(), hrtime(true));
+        $context->captureSession();
+        $context->captureRuntime('dev');
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
-        $data = $context->snapshot('GET', 200, null)->toArray();
-        $invalidSections = [
-            ['values' => ['PHP version' => '8.3'], 'entries' => []],
-            ['values' => ['php_version' => ['nested']], 'entries' => []],
-            ['values' => ['php_version' => str_repeat('x', 161)], 'entries' => []],
-            ['values' => array_fill_keys(array_map(static fn(int $i): string => 'key_' . $i, range(0, 20)), 'value'), 'entries' => []],
-            ['values' => [], 'entries' => array_fill(0, 501, ['name' => 'package', 'version' => null, 'dependency' => null])],
-            ['values' => [], 'entries' => [['name' => 'package', 'version' => null, 'dependency' => null, 'path' => '/private/path']]],
-        ];
-        foreach ($invalidSections as $section) {
-            $data['diagnostics'] = ['server' => $section];
-            self::assertNull(Profile::decode(json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)));
+        $profile = $context->snapshot('GET', 200, null);
+        $data = ProfileStorageCodec::toArray($profile);
+        $environment = $profile->getDiagnostics()->getEnvironment();
+        $environmentData = ProfileEnvironmentStorageCodec::toArray($environment);
+
+        $unknownValue = $environmentData;
+        $unknownValue['composer']['values']['composer_version'] = '2.9.0';
+
+        $missingValue = $environmentData;
+        unset($missingValue['server']['values']['php_version']);
+
+        $wrongType = $environmentData;
+        $wrongType['server']['values']['php_version'] = ['nested'];
+
+        $oversizedValue = $environmentData;
+        $oversizedValue['server']['values']['php_version'] = str_repeat('x', 161);
+
+        $tooManyEntries = $environmentData;
+        $tooManyEntries['composer']['entries'] = array_fill(
+            0,
+            501,
+            ['name' => 'package', 'version' => null, 'dependency' => null],
+        );
+
+        $unknownEntryField = $environmentData;
+        $unknownEntryField['composer']['entries'] = [[
+            'name' => 'package',
+            'version' => null,
+            'dependency' => null,
+            'path' => '/private/path',
+        ]];
+
+        $invalidDependency = $environmentData;
+        $invalidDependency['composer']['entries'] = [[
+            'name' => 'package',
+            'version' => null,
+            'dependency' => 'legacy',
+        ]];
+
+        foreach ([
+            $unknownValue,
+            $missingValue,
+            $wrongType,
+            $oversizedValue,
+            $tooManyEntries,
+            $unknownEntryField,
+            $invalidDependency,
+        ] as $invalidSnapshot) {
+            self::assertNull(ProfileEnvironmentStorageCodec::decode(
+                json_encode($invalidSnapshot, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            ));
         }
+
+        $sessionEntry = $data;
+        $sessionEntry['diagnostics']['session']['entries'] = [[
+            'name' => 'unexpected',
+            'version' => null,
+            'dependency' => null,
+        ]];
+        self::assertNull(ProfileStorageCodec::decode(
+            json_encode($sessionEntry, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            $environment,
+        ));
     }
 
     public function testInvalidDiagnosticsAreRejected(): void
     {
-        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context = new ProfileContext(new ProfilerConfig(), new SqlFingerprintNormalizer(), hrtime(true));
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
-        $data = $context->snapshot('GET', 200, null)->toArray();
-        self::assertNotNull(Profile::decode(json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)));
-        $data['diagnostics'] = ['session' => ['values' => [], 'entries' => [['name' => 'bad']]]];
-        self::assertNull(Profile::decode(json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION)));
+        $profile = $context->snapshot('GET', 200, null);
+        $environment = $profile->getDiagnostics()->getEnvironment();
+        $data = ProfileStorageCodec::toArray($profile);
+        self::assertNotNull(ProfileStorageCodec::decode(
+            json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            $environment,
+        ));
+        $data['diagnostics'] = ['legacy' => ['values' => [], 'entries' => []]];
+        self::assertNull(ProfileStorageCodec::decode(
+            json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            $environment,
+        ));
     }
 }

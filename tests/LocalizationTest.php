@@ -10,13 +10,16 @@ use DOMNodeList;
 use DOMXPath;
 use Lemonade\Framework\Observability\Http\HttpMetrics;
 use Lemonade\Profiler\Capture\ProfileContext;
-use Lemonade\Profiler\Capture\SqlSanitizer;
+use Lemonade\Profiler\Capture\Query\SqlFingerprintNormalizer;
+use Lemonade\Profiler\History\ProfileHistoryFilter;
+use Lemonade\Profiler\History\ProfileHistoryPage;
 use Lemonade\Profiler\Presentation\ProfilerLocale;
-use Lemonade\Profiler\Presentation\ProfilerTimeline;
 use Lemonade\Profiler\Presentation\ProfilerTranslator;
 use Lemonade\Profiler\Presentation\ProfilerUi;
-use Lemonade\Profiler\Profile;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimeline;
 use Lemonade\Profiler\ProfilerConfig;
+use Lemonade\Profiler\Storage\Serialization\ProfileEnvironmentStorageCodec;
+use Lemonade\Profiler\Storage\Serialization\ProfileStorageCodec;
 use Lemonade\Profiler\Tests\Support\TestApplication;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -122,11 +125,18 @@ final class LocalizationTest extends TestCase
         $app = new TestApplication();
         try {
             $app->kernel->run(new ServerRequest('GET', '/page/1'));
-            $profile = $app->container->get(\Lemonade\Profiler\Storage\ProfileStore::class)->history()[0];
-            $data = $profile->toArray();
+            $store = $app->container->get(\Lemonade\Profiler\Storage\ProfileStore::class);
+            $summary = $store->history()[0];
+            $profile = $store->find($summary->getId());
+            self::assertNotNull($profile);
+            $data = ProfileStorageCodec::toArray($profile);
             $data['route'] = '<img src=x onerror=alert(1)>';
             $data['renderings'][] = ['order' => 99, 'template' => '<svg onload=alert(1)>', 'start_ms' => 0.0, 'elapsed_ms' => 0.0, 'completed' => true];
-            $dom = self::dom((new ProfilerUi(new ProfilerTimeline()))->profile(new Profile($data), ProfilerLocale::Cs));
+            $changedProfile = ProfileStorageCodec::fromArray(
+                $data,
+                $profile->getDiagnostics()->getEnvironment(),
+            );
+            $dom = self::dom((new ProfilerUi(new ProfilerTimeline()))->profile($changedProfile, ProfilerLocale::Cs));
             $executables = (new DOMXPath($dom))->query('//*[@onload or @onerror]');
             self::assertInstanceOf(DOMNodeList::class, $executables);
             self::assertSame(0, $executables->length);
@@ -138,34 +148,48 @@ final class LocalizationTest extends TestCase
 
     public function testMetadataLabelsAndStateValuesAreTranslatedOnlyForPresentation(): void
     {
-        $context = new ProfileContext(new ProfilerConfig(), new SqlSanitizer(), hrtime(true));
+        $context = new ProfileContext(new ProfilerConfig(), new SqlFingerprintNormalizer(), hrtime(true));
         $context->captureSession();
         $context->captureRuntime('dev', 'nginx/1.26.3 private-host');
         $context->completed(new HttpMetrics(1.0, 1024, 0, 0.0));
-        $data = $context->snapshot('GET', 200, null)->toArray();
+        $capturedProfile = $context->snapshot('GET', 200, null);
+        $environment = $capturedProfile->getDiagnostics()->getEnvironment();
+        $data = ProfileStorageCodec::toArray($capturedProfile);
+        $environmentData = ProfileEnvironmentStorageCodec::toArray($environment);
         self::assertArrayHasKey('session', $data['diagnostics']);
-        self::assertArrayHasKey('composer', $data['diagnostics']);
+        self::assertArrayHasKey('composer', $environmentData);
+        if (!isset($data['diagnostics']['session'], $environmentData['composer'])) {
+            self::fail('Expected captured session and Composer metadata');
+        }
         $data['diagnostics']['session']['values'] = array_replace(
             $data['diagnostics']['session']['values'],
             ['status' => 'inactive', 'secure' => 'auto'],
         );
-        $data['diagnostics']['composer']['values'] = array_replace(
-            $data['diagnostics']['composer']['values'],
+        $environmentData['composer']['values'] = array_replace(
+            $environmentData['composer']['values'],
             ['status' => 'available_limited', 'application' => 'active'],
         );
-        $profile = Profile::decode(json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        $changedEnvironment = ProfileEnvironmentStorageCodec::fromArray($environmentData);
+        $data['environment_id'] = ProfileEnvironmentStorageCodec::id($changedEnvironment);
+        $profile = ProfileStorageCodec::decode(
+            json_encode($data, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            $changedEnvironment,
+        );
         self::assertNotNull($profile);
-        self::assertSame($data, $profile->toArray());
+        self::assertSame($data, ProfileStorageCodec::toArray($profile));
+        self::assertSame($environmentData, ProfileEnvironmentStorageCodec::toArray($profile->getDiagnostics()->getEnvironment()));
+        $diagnostics = $profile->getDiagnostics()->getSections();
         $ui = new ProfilerUi(new ProfilerTimeline());
         foreach (ProfilerLocale::cases() as $locale) {
             $translator = new ProfilerTranslator($locale);
             $dom = self::dom($ui->profile($profile, $locale));
             $xpath = new DOMXPath($dom);
-            foreach ($data['diagnostics'] as $name => $section) {
+            foreach ($diagnostics as $name => $section) {
                 $labels = [];
-                foreach (array_keys($section['values']) as $key) {
-                    $translation = $translator->translate('diagnostics.' . $key);
-                    self::assertNotSame('diagnostics.' . $key, $translation);
+                foreach ($section->getValues() as $value) {
+                    $translationKey = 'diagnostics.' . $value->getName();
+                    $translation = $translator->translate($translationKey);
+                    self::assertNotSame($translationKey, $translation);
                     $labels[] = $translation;
                 }
                 $nodes = $xpath->query('//*[@id="' . $name . '"]/dl/dt');
@@ -181,7 +205,7 @@ final class LocalizationTest extends TestCase
                 self::assertStringContainsString($translator->translate('common.' . $value), $dom->textContent);
             }
             self::assertStringContainsString('active', $xpath->evaluate('string(//*[@id="composer"]/dl/dd[2])'));
-            self::assertSame($data, $profile->toArray());
+            self::assertSame($data, ProfileStorageCodec::toArray($profile));
         }
         $toolbar = $ui->toolbarData($profile);
         self::assertSame(PHP_VERSION, $toolbar['server']['php_version']);
@@ -207,7 +231,13 @@ final class LocalizationTest extends TestCase
         try {
             echo 'caller output';
             $level = ob_get_level();
-            self::assertNotSame('', $ui->history([], ProfilerLocale::Cs));
+            self::assertNotSame('', $ui->history(new ProfileHistoryPage(
+                profiles: [],
+                filter: new ProfileHistoryFilter(),
+                anchor: null,
+                hasPrevious: false,
+                hasNext: false,
+            ), ProfilerLocale::Cs));
             self::assertSame($level, ob_get_level());
             self::assertSame('caller output', ob_get_contents());
         } finally {

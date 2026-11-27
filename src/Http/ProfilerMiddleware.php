@@ -41,7 +41,7 @@ final readonly class ProfilerMiddleware implements MiddlewareInterface
     {
         $path = $request->getUri()->getPath();
         if ($this->config->enabled()
-            && ($path === ProfilerConfig::PREFIX || str_starts_with($path, ProfilerConfig::PREFIX . '/'))) {
+            && ($path === ProfilerConfig::CONFIG_PREFIX || str_starts_with($path, ProfilerConfig::CONFIG_PREFIX . '/'))) {
             try {
                 return ($this->profiler)()->handle($request);
             } catch (Throwable) {

@@ -7,14 +7,17 @@ namespace Lemonade\Profiler;
 use InvalidArgumentException;
 
 /**
- * Bounds capture and storage; explicit provider registration controls availability.
+ * Bounds capture and storage while provider registration controls availability
  */
 final readonly class ProfilerConfig
 {
-    public const PREFIX = '/_lemonade/profiler';
+    /**
+     * Shared route prefix for profiler endpoints and assets
+     */
+    public const string CONFIG_PREFIX = '/_lemonade/profiler';
 
     /**
-     * Creates bounded capture settings; profiling is enabled by default when registered.
+     * Creates bounded capture settings enabled by default when registered
      */
     public function __construct(
         private bool $enabled = true,
@@ -34,7 +37,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Reports whether an explicitly registered provider may capture and serve profiles.
+     * Reports whether an explicitly registered provider may capture and serve profiles
      */
     public function enabled(): bool
     {
@@ -42,7 +45,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Limits the number of retained snapshots in private storage.
+     * Limits the number of retained snapshots in private storage
      */
     public function maxProfiles(): int
     {
@@ -50,7 +53,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Sets the age after which stored snapshots are pruned.
+     * Sets the age after which stored snapshots are pruned
      */
     public function retentionSeconds(): int
     {
@@ -58,7 +61,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Bounds the SQL details retained for one request.
+     * Bounds the SQL details retained for one request
      */
     public function maxQueries(): int
     {
@@ -66,7 +69,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Bounds the length of each sanitized SQL statement.
+     * Bounds the length of each retained raw and normalized SQL statement
      */
     public function maxSqlLength(): int
     {
@@ -74,7 +77,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Caps a serialized snapshot before it is written or read.
+     * Caps a serialized snapshot before it is written or read
      */
     public function maxProfileBytes(): int
     {
@@ -82,7 +85,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Bounds the renderer calls retained for one request.
+     * Bounds the renderer calls retained for one request
      */
     public function maxRenderings(): int
     {
@@ -90,7 +93,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Limits HTML inspection and toolbar injection to bounded response bodies.
+     * Limits HTML inspection and toolbar injection to bounded response bodies
      */
     public function maxHtmlBytes(): int
     {
@@ -98,7 +101,7 @@ final readonly class ProfilerConfig
     }
 
     /**
-     * Marks captured queries at or above this duration as slow.
+     * Marks captured queries at or above this duration as slow
      */
     public function slowQueryMs(): float
     {

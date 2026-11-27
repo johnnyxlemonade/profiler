@@ -4,134 +4,256 @@ declare(strict_types=1);
 
 namespace Lemonade\Profiler\Storage;
 
-use Lemonade\Framework\Filesystem\Contract\DirectoryManagerInterface;
-use Lemonade\Framework\Filesystem\Contract\FileManagerInterface;
-
+use Generator;
 use Lemonade\Framework\Filesystem\Contract\LockManagerInterface;
+use Lemonade\Profiler\History\ProfileHistoryPage;
+use Lemonade\Profiler\History\ProfileHistoryPaginator;
+use Lemonade\Profiler\History\ProfileHistoryQuery;
+use Lemonade\Profiler\History\ProfileSummary;
 use Lemonade\Profiler\Profile;
 use Lemonade\Profiler\ProfilerConfig;
+use Lemonade\Profiler\Storage\Environment\ProfileEnvironmentStore;
+use Lemonade\Profiler\Storage\History\ProfileHistoryManifest;
+use Lemonade\Profiler\Storage\Segment\ProfileRecordLocation;
+use Lemonade\Profiler\Storage\Segment\ProfileSegmentStore;
+use Lemonade\Profiler\Storage\Serialization\ProfileStorageCodec;
+use Lemonade\Profiler\Storage\Serialization\ProfileSummaryStorageCodec;
 use RuntimeException;
 
 /**
- * Publishes bounded JSON snapshots atomically under one local directory lock.
+ * Coordinates bounded profile history under one shared local lock
  */
 final readonly class ProfileStore
 {
     /**
-     * Uses framework filesystem capabilities and a private application writable directory.
+     * Creates the profile storage facade from focused persistence collaborators
      */
     public function __construct(
-        private string $directory,
-        private string $publicRoot,
         private ProfilerConfig $config,
-        private DirectoryManagerInterface $directories,
-        private FileManagerInterface $files,
         private LockManagerInterface $locks,
+        private ProfileStorageDirectory $storageDirectory,
+        private ProfileSegmentStore $profileSegments,
+        private ProfileEnvironmentStore $environmentStore,
+        private ProfileHistoryManifest $historyManifest,
+        private ProfileHistoryPaginator $historyPaginator,
     ) {}
 
     /**
-     * Saves one complete snapshot; oversized profiles fail before any file is written.
+     * Saves one profile and commits its bounded history summary last
      */
     public function save(Profile $profile): void
     {
-        $json = json_encode($profile->toArray(), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES);
-        if (strlen($json) > $this->config->maxProfileBytes()) {
+        $profileJson = ProfileStorageCodec::encode($profile);
+        if (strlen($profileJson) > $this->config->maxProfileBytes()) {
             throw new RuntimeException('Profile exceeds storage limits.');
         }
-        $this->prepare();
-        $this->locks->lock($this->directory . '/.lock', function () use ($profile, $json): void {
-            $this->directories->write($this->filename($profile->id()), $json, 0600);
-            $this->prune();
+
+        $this->prepareStorage();
+
+        $this->locks->lock($this->storageDirectory->getLockFilename(), function () use ($profile, $profileJson): void {
+            $environmentId = $this->environmentStore->publish($profile->getDiagnostics()->getEnvironment());
+            $recordLocation = $this->profileSegments->append($profileJson);
+            $summary = ProfileSummary::fromProfile($profile, $environmentId, $recordLocation);
+            $summaries = $this->historyManifest->read();
+            $summaries[] = $summary;
+
+            $this->commitSummaries($summaries);
         });
     }
 
     /**
-     * Returns a retained snapshot only for a generated identifier.
+     * Returns one retained complete profile without loading unrelated details
      */
     public function find(string $id): ?Profile
     {
-        if (!self::validId($id)) {
+        if (!self::isValidProfileId($id)) {
             return null;
         }
-        foreach ($this->history() as $profile) {
-            if ($profile->id() === $id) {
-                return $profile;
+
+        $this->prepareStorage();
+
+        return $this->locks->lock($this->storageDirectory->getLockFilename(), function () use ($id): ?Profile {
+            $summaries = $this->commitSummaries($this->historyManifest->read());
+            foreach ($summaries as $summary) {
+                if ($summary->getId() !== $id) {
+                    continue;
+                }
+
+                $profile = $this->readProfile($summary);
+                if ($profile !== null) {
+                    return $profile;
+                }
+
+                $this->commitSummaries(array_values(array_filter(
+                    $summaries,
+                    static fn(ProfileSummary $candidate): bool => $candidate->getId() !== $id,
+                )));
+
+                return null;
             }
-        }
-        return null;
+
+            return null;
+        });
     }
 
     /**
-     * Lists retained snapshots newest first, pruning expired records on access as well as writes.
-     * @return list<Profile>
+     * Lists retained lightweight summaries newest first
+     *
+     * @return list<ProfileSummary>
      */
     public function history(): array
     {
-        $this->prepare();
-        return $this->locks->lock($this->directory . '/.lock', fn(): array => $this->prune());
+        $this->prepareStorage();
+
+        return $this->locks->lock(
+            $this->storageDirectory->getLockFilename(),
+            fn(): array => $this->commitSummaries($this->historyManifest->read()),
+        );
     }
 
     /**
-     * Deletes invalid, expired, and excess snapshots while returning retained profiles newest first.
+     * Streams one anchored cursor page without loading the complete manifest
+     */
+    public function historyPage(ProfileHistoryQuery $query): ProfileHistoryPage
+    {
+        $this->prepareStorage();
+
+        return $this->locks->lock(
+            $this->storageDirectory->getLockFilename(),
+            fn(): ProfileHistoryPage => $this->historyPaginator->paginate(
+                summaries: $this->retainedSummaries(),
+                query: $query,
+                nowMilliseconds: (int) (microtime(true) * 1000),
+            ),
+        );
+    }
+
+    /**
+     * Yields summaries that still reference complete retained storage
      *
-     * @return list<Profile>
+     * @return Generator<int, ProfileSummary>
      */
-    private function prune(): array
+    private function retainedSummaries(): Generator
     {
-        $profiles = [];
-        $threshold = (int) ((microtime(true) - $this->config->retentionSeconds()) * 1000000);
-        foreach ($this->directories->find('*.json', $this->directory) as $file) {
-            $id = pathinfo($file, PATHINFO_FILENAME);
-            if (!self::validId($id) || is_link($file) || !is_file($file)) {
+        $oldestCreatedAt = (int) ((microtime(true) - $this->config->retentionSeconds()) * 1000000);
+        $retainableSegments = $this->profileSegments->getRetainableSegments();
+
+        foreach ($this->historyManifest->stream() as $summary) {
+            if ($this->isRetainedSummary($summary, $oldestCreatedAt, $retainableSegments)) {
+                yield $summary;
+            }
+        }
+    }
+
+    /**
+     * Reports whether one manifest summary still references available storage
+     *
+     * @param list<string> $retainableSegments
+     */
+    private function isRetainedSummary(
+        ProfileSummary $summary,
+        int $oldestCreatedAt,
+        array $retainableSegments,
+    ): bool {
+        return $summary->getCreatedAt() >= $oldestCreatedAt
+            && $this->profileSegments->contains($summary->getRecordLocation(), $retainableSegments)
+            && $this->environmentStore->contains($summary->getEnvironmentId());
+    }
+
+    /**
+     * Filters summaries and atomically publishes all retained storage references
+     *
+     * @param list<ProfileSummary> $summaries
+     * @return list<ProfileSummary>
+     */
+    private function commitSummaries(array $summaries): array
+    {
+        $oldestCreatedAt = (int) ((microtime(true) - $this->config->retentionSeconds()) * 1000000);
+
+        usort(
+            $summaries,
+            static function (ProfileSummary $left, ProfileSummary $right): int {
+                $createdAt = $right->getCreatedAt() <=> $left->getCreatedAt();
+
+                return $createdAt !== 0 ? $createdAt : strcmp($right->getId(), $left->getId());
+            },
+        );
+
+        $retained = [];
+        $retainedIds = [];
+        $retainableSegments = $this->profileSegments->getRetainableSegments();
+        foreach ($summaries as $summary) {
+            if (!$this->isRetainedSummary($summary, $oldestCreatedAt, $retainableSegments)
+                || isset($retainedIds[$summary->getId()])) {
                 continue;
             }
-            $profile = $this->files->size($file) <= $this->config->maxProfileBytes()
-                ? Profile::decode($this->files->read($file))
-                : null;
-            if ($profile === null || $profile->id() !== $id || $profile->createdAt() < $threshold) {
-                $this->directories->delete($file);
-                continue;
+
+            $retained[] = $summary;
+            $retainedIds[$summary->getId()] = true;
+
+            if (count($retained) >= $this->config->maxProfiles()) {
+                break;
             }
-            $profiles[] = $profile;
         }
-        usort($profiles, static fn(Profile $left, Profile $right): int => $right->createdAt() <=> $left->createdAt());
-        foreach (array_slice($profiles, $this->config->maxProfiles()) as $profile) {
-            $this->directories->delete($this->filename($profile->id()));
-        }
-        return array_slice($profiles, 0, $this->config->maxProfiles());
+
+        $this->historyManifest->write($retained);
+        $this->profileSegments->prune(array_map(
+            static fn(ProfileSummary $summary): ProfileRecordLocation => $summary->getRecordLocation(),
+            $retained,
+        ));
+        $this->environmentStore->prune(array_map(
+            static fn(ProfileSummary $summary): string => $summary->getEnvironmentId(),
+            $retained,
+        ));
+
+        return $retained;
     }
 
     /**
-     * Creates private storage and rejects symlinks or directories inside the public root.
+     * Reads one profile and verifies it against its retained history summary
      */
-    private function prepare(): void
+    private function readProfile(ProfileSummary $summary): ?Profile
     {
-        if (is_link($this->directory) || is_link($this->directory . '/.lock')) {
-            throw new RuntimeException('Profiler storage must be a private local directory.');
+        $environment = $this->environmentStore->find($summary->getEnvironmentId());
+        if ($environment === null) {
+            return null;
         }
-        $this->directories->create($this->directory, 0700);
-        $resolved = realpath($this->directory);
-        $public = realpath($this->publicRoot);
-        if ($resolved === false || $public === false || $resolved === $public || str_starts_with($resolved, $public . DIRECTORY_SEPARATOR)) {
-            throw new RuntimeException('Profiler storage must be outside the public root.');
+
+        $profileJson = $this->profileSegments->read($summary->getRecordLocation());
+        if ($profileJson === null) {
+            return null;
         }
-        if (!chmod($this->directory, 0700)) {
-            throw new RuntimeException('Profiler storage permissions could not be restricted.');
+
+        $profile = ProfileStorageCodec::decode($profileJson, $environment);
+        if ($profile === null) {
+            return null;
         }
+
+        $storedSummary = ProfileSummary::fromProfile(
+            $profile,
+            $summary->getEnvironmentId(),
+            $summary->getRecordLocation(),
+        );
+
+        return ProfileSummaryStorageCodec::toArray($storedSummary) === ProfileSummaryStorageCodec::toArray($summary)
+            ? $profile
+            : null;
     }
 
     /**
-     * Maps a generated profile ID to its JSON file within private storage.
+     * Prepares every private storage area before acquiring the shared lock
      */
-    private function filename(string $id): string
+    private function prepareStorage(): void
     {
-        return $this->directory . '/' . $id . '.json';
+        $this->storageDirectory->prepare();
+        $this->profileSegments->prepare();
+        $this->environmentStore->prepare();
     }
 
     /**
-     * Accepts only a generated 32-character hexadecimal profile ID.
+     * Accepts only a generated 32-character hexadecimal profile identifier
      */
-    private static function validId(string $id): bool
+    private static function isValidProfileId(string $id): bool
     {
         return preg_match('/^[a-f0-9]{32}$/D', $id) === 1;
     }

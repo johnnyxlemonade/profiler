@@ -6,30 +6,46 @@ namespace Lemonade\Profiler\Capture\Metadata;
 
 use Composer\InstalledVersions;
 use JsonException;
-use Lemonade\Profiler\Profile;
 
 /**
- * Reads bounded installed-package metadata from the Composer runtime without executing commands.
- * @phpstan-import-type Section from Profile
+ * Reads bounded installed-package metadata from the Composer runtime without executing commands
  */
-final class ComposerMetadata
+final readonly class ComposerMetadata implements CapturedMetadataSectionInterface
 {
     use SanitizesMetadata;
 
     /**
-     * Lists installed package versions, classifying them only for a verified application root.
-     * @return Section
+     * Creates captured Composer runtime metadata
+     *
+     * @param list<CapturedMetadataEntry> $packages
      */
-    public static function capture(?string $applicationRoot = null): array
+    public function __construct(
+        private string $status,
+        private ?string $application,
+        private ?string $dependencyClassification,
+        private array $packages,
+    ) {}
+
+    /**
+     * Lists installed package versions and classifies them only for a verified application root
+     */
+    public static function capture(?string $applicationRoot = null): self
     {
         if (!class_exists(InstalledVersions::class)) {
-            return ['values' => ['status' => 'unavailable'], 'entries' => []];
+            return new self(
+                status: 'unavailable',
+                application: null,
+                dependencyClassification: null,
+                packages: [],
+            );
         }
+
         $root = InstalledVersions::getRootPackage();
         $requirements = $applicationRoot === null ? null : self::requirements($applicationRoot, $root);
         $names = InstalledVersions::getInstalledPackages();
         sort($names);
         $entries = [];
+
         foreach (array_slice($names, 0, 500) as $name) {
             if (preg_match('~^[a-z0-9_.-]+/[a-z0-9_.-]+$~D', $name) !== 1 || strlen($name) > 160) {
                 continue;
@@ -39,17 +55,82 @@ final class ComposerMetadata
                 $dependency = array_key_exists($name, $requirements['require']) ? 'direct'
                     : (array_key_exists($name, $requirements['require-dev']) ? 'development' : 'transitive');
             }
-            $entries[] = ['name' => $name, 'version' => self::safe(InstalledVersions::getPrettyVersion($name)), 'dependency' => $dependency];
+
+            $entries[] = new CapturedMetadataEntry(
+                name: $name,
+                version: self::safe(InstalledVersions::getPrettyVersion($name)),
+                dependency: $dependency,
+            );
         }
-        return ['values' => [
-            'status' => count($names) > 500 ? 'available_limited' : 'available',
-            'application' => self::safe($root['name']),
-            'dependency_classification' => $requirements === null ? null : 'available',
-        ], 'entries' => $entries];
+
+        return new self(
+            status: count($names) > 500 ? 'available_limited' : 'available',
+            application: self::safe($root['name']),
+            dependencyClassification: $requirements === null ? null : 'available',
+            packages: $entries,
+        );
     }
 
     /**
-     * Reads only requirement names from the manifest at the application root verified against Composer's root.
+     * Returns Composer runtime availability
+     */
+    public function getStatus(): string
+    {
+        return $this->status;
+    }
+
+    /**
+     * Returns the root package name when available
+     */
+    public function getApplication(): ?string
+    {
+        return $this->application;
+    }
+
+    /**
+     * Returns whether dependency types were classified
+     */
+    public function getDependencyClassification(): ?string
+    {
+        return $this->dependencyClassification;
+    }
+
+    /**
+     * Returns captured installed packages in name order
+     *
+     * @return list<CapturedMetadataEntry>
+     */
+    public function getPackages(): array
+    {
+        return $this->packages;
+    }
+
+    /**
+     * Returns Composer values in presentation order
+     *
+     * @return list<CapturedMetadataValue>
+     */
+    public function getValues(): array
+    {
+        return [
+            new CapturedMetadataValue('status', $this->status),
+            new CapturedMetadataValue('application', $this->application),
+            new CapturedMetadataValue('dependency_classification', $this->dependencyClassification),
+        ];
+    }
+
+    /**
+     * Returns installed packages for shared presentation
+     *
+     * @return list<CapturedMetadataEntry>
+     */
+    public function getEntries(): array
+    {
+        return $this->packages;
+    }
+
+    /**
+     * Reads requirement names from the manifest at the verified application root
      * @param array<string, mixed> $installedRoot
      * @return array{require:array<string, string>, require-dev:array<string, string>}|null
      */

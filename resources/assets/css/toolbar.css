@@ -53,7 +53,7 @@ a { color: var(--accent); text-decoration: none; }
 .metric > button { max-width: 100%; border: 0; background: transparent; color: inherit; cursor: pointer; }
 .metric > button svg, .history svg, .panel-icon svg {
     display: block; flex: 0 0 18px; width: 18px; height: 18px;
-    fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+    fill: currentColor;
 }
 .metric > button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .metric > button .short, .metric > button .tiny { display: none; }

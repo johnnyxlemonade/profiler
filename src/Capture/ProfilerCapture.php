@@ -7,7 +7,6 @@ namespace Lemonade\Profiler\Capture;
 use Closure;
 use Lemonade\Framework\Database\Connection\DatabaseDialect;
 use Lemonade\Framework\Database\Instrumentation\DatabaseObserverInterface;
-
 use Lemonade\Framework\Observability\Http\HttpCheckpoint;
 use Lemonade\Framework\Observability\Http\HttpDiagnosticsObserverInterface;
 use Lemonade\Framework\Observability\Http\HttpMetrics;
@@ -61,12 +60,14 @@ final readonly class ProfilerCapture implements HttpDiagnosticsObserverInterface
     }
 
     /**
-     * Sanitizes and bounds SQL details without recomputing aggregate measurements.
+     * Captures raw SQL diagnostics without recomputing aggregate measurements
      * @param array<int|string, mixed> $bindings
      */
     public function queryCompleted(string $sql, float $durationMs, bool $successful, array $bindings = [], ?DatabaseDialect $dialect = null): void
     {
-        $trace = $this->environment === 'dev' && $this->context->canCaptureQuery() ? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 24) : [];
+        $trace = $this->context->canCaptureQuery()
+            ? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 64)
+            : [];
         $this->context->queryCompleted(sql: $sql, elapsedMs: $durationMs, successful: $successful, bindings: $bindings, dialect: $dialect, trace: $trace);
     }
 
@@ -94,7 +95,7 @@ final readonly class ProfilerCapture implements HttpDiagnosticsObserverInterface
         return ($this->decorator)()->decorate(
             request: $request,
             response: $response,
-            id: $profile->id(),
+            id: $profile->getId(),
             profile: $profile,
         );
     }

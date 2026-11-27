@@ -4,53 +4,85 @@ declare(strict_types=1);
 
 namespace Lemonade\Profiler\Presentation;
 
+use Lemonade\Profiler\Capture\Query\CapturedBinding;
+use Lemonade\Profiler\History\ProfileHistoryPage;
+use Lemonade\Profiler\History\ProfileSummary;
+use Lemonade\Profiler\Presentation\History\ProfilerHistoryView;
+use Lemonade\Profiler\Presentation\Request\ProfileComparison;
+use Lemonade\Profiler\Presentation\Request\ProfilerComparisonView;
+use Lemonade\Profiler\Presentation\Request\ProfilerQueryView;
+use Lemonade\Profiler\Presentation\Request\ProfilerRequestView;
+use Lemonade\Profiler\Presentation\Request\ProfilerTimeBreakdownItem;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimeline;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimelineInterval;
+use Lemonade\Profiler\Presentation\Timeline\ProfilerTimeRange;
 use Lemonade\Profiler\Profile;
 use Lemonade\Profiler\ProfilerConfig;
-
 use Throwable;
 
 /**
- * Renders package templates and prepares bounded toolbar data from immutable snapshots.
+ * Renders package templates and prepares bounded toolbar data from immutable snapshots
  */
 final readonly class ProfilerUi
 {
     /**
-     * Shares the measured interval projection between request detail and toolbar data.
+     * Shares the measured interval projection between request detail and toolbar data
      */
     public function __construct(private ProfilerTimeline $timeline) {}
 
     /**
-     * Renders supplied profiles in their given order as a localized standalone page.
-     *
-     * @param list<Profile> $profiles
+     * Renders one server-selected cursor page as a localized standalone page
      */
-    public function history(array $profiles, ProfilerLocale $locale = ProfilerLocale::En): string
+    public function history(ProfileHistoryPage $page, ProfilerLocale $locale = ProfilerLocale::En): string
     {
-        return $this->render(template: 'history', profiles: $profiles, locale: $locale);
+        $translator = new ProfilerTranslator($locale);
+
+        return $this->render(
+            template: 'history',
+            translator: $translator,
+            historyView: new ProfilerHistoryView(
+                page: $page,
+                prefix: ProfilerConfig::CONFIG_PREFIX,
+                translator: $translator,
+            ),
+        );
     }
 
     /**
-     * Renders the complete standalone request detail page.
+     * Renders the complete standalone request detail page
      *
-     * @param list<Profile> $history
+     * @param list<ProfileSummary> $history
      */
     public function profile(Profile $profile, ProfilerLocale $locale = ProfilerLocale::En, array $history = []): string
     {
-        return $this->render(template: 'request', profiles: $history, profile: $profile, locale: $locale);
+        $translator = new ProfilerTranslator($locale);
+        $comparison = $this->compare($profile, $history);
+        $requestView = new ProfilerRequestView(
+            profile: $profile,
+            translator: $translator,
+            queries: $this->queryViews($profile, $translator),
+            intervals: $this->timeline->intervals($profile),
+            breakdown: $this->timeBreakdown($profile),
+            comparison: new ProfilerComparisonView($profile, $comparison, $translator),
+        );
+
+        return $this->render(
+            template: 'request',
+            translator: $translator,
+            requestView: $requestView,
+        );
     }
 
     /**
-     * Compares one completed profile with retained earlier profiles of the same named route and method.
-     * Stored Profile values have already passed validation, including finite non-negative metric totals.
+     * Compares one completed profile with earlier profiles of the same route and method
+     * Stored profiles have already passed finite non-negative metric validation
      *
-     * @param list<Profile> $history
-     * @return array{count:int, average_duration_ms:float, duration_percent:float|null, average_sql_count:float, sql_difference:float, average_sql_ms:float}|null
+     * @param list<ProfileSummary> $history
      */
-    public function compare(Profile $current, array $history): ?array
+    public function compare(Profile $current, array $history): ?ProfileComparison
     {
-        $data = $current->toArray();
-        if ($data['route'] === null || $data['route'] === '' || $data['status'] === null
-            || $data['status'] < 100 || $data['status'] > 599) {
+        if ($current->getRoute() === null || $current->getRoute() === '' || $current->getStatus() === null
+            || $current->getStatus() < 100 || $current->getStatus() > 599) {
             return null;
         }
 
@@ -59,17 +91,16 @@ final readonly class ProfilerUi
         $averageSqlCount = 0.0;
         $averageSqlMs = 0.0;
         foreach ($history as $candidate) {
-            $previous = $candidate->toArray();
-            if ($previous['id'] === $data['id'] || $previous['created_at'] > $data['created_at']
-                || $previous['route'] !== $data['route'] || $previous['method'] !== $data['method']
-                || $previous['status'] === null || $previous['status'] < 100 || $previous['status'] > 599) {
+            if ($candidate->getId() === $current->getId() || $candidate->getCreatedAt() > $current->getCreatedAt()
+                || $candidate->getRoute() !== $current->getRoute() || $candidate->getMethod() !== $current->getMethod()
+                || $candidate->getStatus() === null || $candidate->getStatus() < 100 || $candidate->getStatus() > 599) {
                 continue;
             }
 
             ++$count;
-            $averageDuration += ($previous['duration_ms'] - $averageDuration) / $count;
-            $averageSqlCount += ($previous['sql_count'] - $averageSqlCount) / $count;
-            $averageSqlMs += ($previous['sql_ms'] - $averageSqlMs) / $count;
+            $averageDuration += ($candidate->getDurationMs() - $averageDuration) / $count;
+            $averageSqlCount += ($candidate->getSqlCount() - $averageSqlCount) / $count;
+            $averageSqlMs += ($candidate->getSqlMs() - $averageSqlMs) / $count;
         }
 
         if ($count < 5) {
@@ -77,20 +108,20 @@ final readonly class ProfilerUi
         }
 
         $durationPercent = $averageDuration > 0.0
-            ? (($data['duration_ms'] - $averageDuration) / $averageDuration) * 100
+            ? (($current->getDurationMs() - $averageDuration) / $averageDuration) * 100
             : null;
-        return [
-            'count' => $count,
-            'average_duration_ms' => $averageDuration,
-            'duration_percent' => $durationPercent !== null && is_finite($durationPercent) ? $durationPercent : null,
-            'average_sql_count' => $averageSqlCount,
-            'sql_difference' => $data['sql_count'] - $averageSqlCount,
-            'average_sql_ms' => $averageSqlMs,
-        ];
+        return new ProfileComparison(
+            count: $count,
+            averageDurationMs: $averageDuration,
+            durationPercent: $durationPercent !== null && is_finite($durationPercent) ? $durationPercent : null,
+            averageSqlCount: $averageSqlCount,
+            sqlDifference: $current->getSqlCount() - $averageSqlCount,
+            averageSqlMs: $averageSqlMs,
+        );
     }
 
     /**
-     * Formats arithmetic averages and differences in query counts without rounding to integers.
+     * Formats arithmetic averages and differences in query counts without integer rounding
      */
     public function queryAverage(float $value): string
     {
@@ -104,104 +135,117 @@ final readonly class ProfilerUi
     }
 
     /**
-     * Allocates only observed, completed interval portions to a non-overlapping chart.
-     * Rendering takes precedence over inclusive controller time; uncovered time stays unassigned.
+     * Allocates observed completed interval portions to a non-overlapping chart
+     * Rendering takes precedence over inclusive controller time while uncovered time stays unassigned
      *
-     * @return list<array{phase:string, duration:float, percent:float}>
+     * @return list<ProfilerTimeBreakdownItem>
      */
     public function timeBreakdown(Profile $profile): array
     {
-        $total = $profile->toArray()['duration_ms'];
+        $total = $profile->getDurationMs();
         if ($total <= 0) {
             return [];
         }
 
         $intervals = $this->timeline->intervals($profile);
-        usort($intervals, static fn(array $a, array $b): int => ($b['phase'] === 'render' ? 1 : 0) <=> ($a['phase'] === 'render' ? 1 : 0));
+        usort(
+            $intervals,
+            static fn(ProfilerTimelineInterval $left, ProfilerTimelineInterval $right): int => ($right->getPhase() === 'render' ? 1 : 0)
+                <=> ($left->getPhase() === 'render' ? 1 : 0),
+        );
         $occupied = [];
         $durations = [];
         foreach ($intervals as $interval) {
-            if ($interval['duration'] === null || $interval['duration'] <= 0) {
+            if ($interval->getDuration() === null || $interval->getDuration() <= 0) {
                 continue;
             }
-            $start = max(0.0, min($total, $interval['start']));
-            $end = max($start, min($total, $interval['start'] + $interval['duration']));
-            $pieces = [[$start, $end]];
-            foreach ($occupied as [$usedStart, $usedEnd]) {
+            $start = max(0.0, min($total, $interval->getStart()));
+            $end = max($start, min($total, $interval->getStart() + $interval->getDuration()));
+            $pieces = [new ProfilerTimeRange($start, $end)];
+            foreach ($occupied as $usedRange) {
                 $remaining = [];
-                foreach ($pieces as [$pieceStart, $pieceEnd]) {
-                    if ($usedEnd <= $pieceStart || $usedStart >= $pieceEnd) {
-                        $remaining[] = [$pieceStart, $pieceEnd];
-                        continue;
-                    }
-                    if ($usedStart > $pieceStart) {
-                        $remaining[] = [$pieceStart, $usedStart];
-                    }
-                    if ($usedEnd < $pieceEnd) {
-                        $remaining[] = [$usedEnd, $pieceEnd];
-                    }
+                foreach ($pieces as $piece) {
+                    array_push($remaining, ...$piece->without($usedRange));
                 }
                 $pieces = $remaining;
             }
-            foreach ($pieces as [$pieceStart, $pieceEnd]) {
-                if ($pieceEnd > $pieceStart) {
-                    $occupied[] = [$pieceStart, $pieceEnd];
-                    $durations[$interval['phase']] = ($durations[$interval['phase']] ?? 0.0) + $pieceEnd - $pieceStart;
+            foreach ($pieces as $piece) {
+                if ($piece->getDuration() > 0.0) {
+                    $occupied[] = $piece;
+                    $phase = $interval->getPhase();
+                    $durations[$phase] = ($durations[$phase] ?? 0.0) + $piece->getDuration();
                 }
             }
         }
 
         $breakdown = [];
         foreach ($durations as $phase => $duration) {
-            $breakdown[] = ['phase' => $phase, 'duration' => $duration, 'percent' => 100 * $duration / $total];
+            $breakdown[] = new ProfilerTimeBreakdownItem(
+                phase: $phase,
+                duration: $duration,
+                percent: 100 * $duration / $total,
+            );
         }
         return $breakdown;
     }
 
     /**
-     * Returns only already measured totals and static route metadata for response headers.
+     * Returns measured totals and static route metadata for response headers
      * @return array<string, int|float|string|null>
      */
     public function summary(Profile $profile): array
     {
-        return array_intersect_key($profile->toArray(), array_flip([
-            'id', 'method', 'status', 'route', 'path', 'duration_ms', 'peak_bytes', 'sql_count', 'sql_ms',
-        ]));
+        return [
+            'id' => $profile->getId(),
+            'method' => $profile->getMethod(),
+            'status' => $profile->getStatus(),
+            'route' => $profile->getRoute(),
+            'path' => $profile->getPath(),
+            'duration_ms' => $profile->getDurationMs(),
+            'peak_bytes' => $profile->getPeakBytes(),
+            'sql_count' => $profile->getSqlCount(),
+            'sql_ms' => $profile->getSqlMs(),
+        ];
     }
 
     /**
-     * Supplies bounded, sanitized details to the current page without another network request.
+     * Supplies bounded diagnostic details to the current page without another network request
      * @return array<string, mixed>
      */
     public function toolbarData(Profile $profile): array
     {
-        $data = $profile->toArray();
         $longest = null;
-        foreach ($data['queries'] as $query) {
-            if ($longest === null || $query['elapsed_ms'] > $longest['elapsed_ms']) {
-                $longest = $query;
+        foreach ($profile->getQueries() as $query) {
+            if ($longest === null || $query->getElapsedMs() > $longest['elapsed_ms']) {
+                $longest = [
+                    'sql' => $this->completeSql($query->getSql(), $query->getBindings()),
+                    'elapsed_ms' => $query->getElapsedMs(),
+                ];
             }
         }
-        $runtime = $data['diagnostics']['server']['values'] ?? [];
+        $runtime = $profile->getDiagnostics()->getServer();
         $server = [];
-        foreach ([
-            'php_version', 'php_sapi', 'memory_limit', 'max_execution_time', 'timezone',
-            'web_server', 'os', 'environment', 'framework_version',
-        ] as $name) {
-            $server[$name] = $runtime[$name] ?? null;
-        }
+        $server['php_version'] = $runtime?->getPhpVersion();
+        $server['php_sapi'] = $runtime?->getPhpSapi();
+        $server['memory_limit'] = $runtime?->getMemoryLimit();
+        $server['max_execution_time'] = $runtime?->getMaxExecutionTime();
+        $server['timezone'] = $runtime?->getTimezone();
+        $server['web_server'] = $runtime?->getWebServer();
+        $server['os'] = $runtime?->getOs();
+        $server['environment'] = $runtime?->getEnvironment();
+        $server['framework_version'] = $runtime?->getFrameworkVersion();
         return $this->summary($profile) + [
             'server' => $server,
-            'controller' => $data['controller'],
-            'action' => $data['action'],
-            'phases' => array_slice($this->timelineData($profile), 0, 12),
+            'controller' => $profile->getController(),
+            'action' => $profile->getAction(),
+            'phases' => array_slice($this->toolbarTimelineData($profile), 0, 12),
             'longest' => $longest,
             'i18n' => ProfilerTranslator::dictionaries(),
         ];
     }
 
     /**
-     * Escapes all dynamic template text and attribute values.
+     * Escapes all dynamic template text and attribute values
      */
     public function escape(string|int|float|null $value): string
     {
@@ -209,7 +253,7 @@ final readonly class ProfilerUi
     }
 
     /**
-     * Formats durations consistently without discarding sub-millisecond measurements.
+     * Formats durations consistently without discarding sub-millisecond measurements
      */
     public function ms(float $value): string
     {
@@ -224,7 +268,7 @@ final readonly class ProfilerUi
     }
 
     /**
-     * Displays the process peak recorded by PHP, in MiB.
+     * Displays the process peak recorded by PHP in MiB
      */
     public function memory(int $bytes): string
     {
@@ -232,38 +276,218 @@ final readonly class ProfilerUi
     }
 
     /**
-     * Attaches dictionary keys for PHP and JavaScript without translating stored measurements.
-     * @return list<array{phase:string, start:float, duration:float|null, template?:string, label_key:string}>
+     * Substitutes captured scalar bindings into SQL for diagnostic display
+     *
+     * @param list<CapturedBinding> $bindings
      */
-    private function timelineData(Profile $profile): array
+    public function completeSql(?string $sql, array $bindings): ?string
+    {
+        if ($sql === null) {
+            return $sql;
+        }
+
+        $namedBindings = [];
+        foreach ($bindings as $binding) {
+            if ($binding->getName() !== null) {
+                $namedBindings[ltrim($binding->getName(), ':')] = $binding;
+            }
+        }
+
+        $completeSql = '';
+        $length = strlen($sql);
+        $position = 0;
+
+        for ($index = 0; $index < $length;) {
+            $character = $sql[$index];
+            $commentEnd = self::sqlCommentEnd($sql, $index);
+            if ($commentEnd !== null) {
+                $completeSql .= substr($sql, $index, $commentEnd - $index);
+                $index = $commentEnd;
+                continue;
+            }
+
+            if (str_contains("'\"`[", $character)) {
+                $quotedEnd = self::quotedSqlEnd($sql, $index, $character === '[' ? ']' : $character);
+                $completeSql .= substr($sql, $index, $quotedEnd - $index);
+                $index = $quotedEnd;
+                continue;
+            }
+
+            if ($character === '?') {
+                $binding = $bindings[$position] ?? null;
+                $completeSql .= self::sqlBindingOrReason($binding, '?');
+                ++$position;
+                ++$index;
+                continue;
+            }
+
+            if ($character === ':' && ($sql[$index + 1] ?? '') !== ':'
+                && preg_match('/\G:([A-Za-z_][A-Za-z0-9_]*)/', $sql, $match, 0, $index) === 1) {
+                $placeholder = $match[0];
+                $binding = $namedBindings[$match[1]] ?? null;
+                $completeSql .= self::sqlBindingOrReason($binding, $placeholder);
+                $index += strlen($placeholder);
+                continue;
+            }
+
+            $completeSql .= $character;
+            ++$index;
+        }
+
+        return $completeSql;
+    }
+
+    /**
+     * Finds the end of a quoted SQL token while preserving dialect escapes
+     */
+    private static function quotedSqlEnd(string $sql, int $start, string $quote): int
+    {
+        $length = strlen($sql);
+        for ($index = $start + 1; $index < $length; ++$index) {
+            if ($sql[$index] === '\\') {
+                ++$index;
+                continue;
+            }
+
+            if ($sql[$index] !== $quote) {
+                continue;
+            }
+
+            if (($sql[$index + 1] ?? '') === $quote) {
+                ++$index;
+                continue;
+            }
+
+            return $index + 1;
+        }
+
+        return $length;
+    }
+
+    /**
+     * Finds the end of an SQL comment which must not receive placeholder substitution
+     */
+    private static function sqlCommentEnd(string $sql, int $start): ?int
+    {
+        $prefix = substr($sql, $start, 2);
+        if ($prefix === '--' || $sql[$start] === '#') {
+            $end = strpos($sql, "\n", $start);
+
+            return $end === false ? strlen($sql) : $end;
+        }
+
+        if ($prefix !== '/*') {
+            return null;
+        }
+
+        $end = strpos($sql, '*/', $start + 2);
+
+        return $end === false ? strlen($sql) : $end + 2;
+    }
+
+    /**
+     * Formats one available binding as an SQL literal
+     */
+    private static function sqlBinding(CapturedBinding $binding): ?string
+    {
+        if ($binding->getUnavailableReason() !== null) {
+            return null;
+        }
+
+        return match ($binding->getType()) {
+            'string' => "'" . str_replace("'", "''", (string) $binding->getValue()) . "'",
+            'int' => (string) $binding->getValue(),
+            'float' => (string) json_encode($binding->getValue(), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            'bool' => $binding->getValue() === true ? 'TRUE' : 'FALSE',
+            'null' => 'NULL',
+            default => null,
+        };
+    }
+
+    /**
+     * Formats a binding or explains why its placeholder remains unresolved
+     */
+    private static function sqlBindingOrReason(?CapturedBinding $binding, string $placeholder): string
+    {
+        if ($binding !== null) {
+            $formatted = self::sqlBinding($binding);
+            if ($formatted !== null) {
+                return $formatted;
+            }
+        }
+
+        $reason = $binding?->getUnavailableReason()
+            ?? 'The database layer did not provide a binding value.';
+        $safeReason = str_replace('*/', '* /', $reason);
+
+        return $placeholder . ' /* binding unavailable: ' . $safeReason . ' */';
+    }
+
+    /**
+     * Converts timeline objects to the toolbar JSON boundary
+     *
+     * @return list<array{phase:string, start:float, duration:float|null, template:string|null, label_key:string}>
+     */
+    private function toolbarTimelineData(Profile $profile): array
     {
         return array_map(
-            static fn(array $interval): array => $interval + ['label_key' => ProfilerTranslator::phaseKey($interval['phase'])],
+            static fn(ProfilerTimelineInterval $interval): array => [
+                'phase' => $interval->getPhase(),
+                'start' => $interval->getStart(),
+                'duration' => $interval->getDuration(),
+                'template' => $interval->getTemplate(),
+                'label_key' => $interval->getLabelKey(),
+            ],
             $this->timeline->intervals($profile),
         );
     }
 
     /**
-     * Renders a package-owned template and restores the output buffer after failures.
+     * Prepares grouped query rows for request presentation
      *
-     * @param list<Profile> $profiles
+     * @return list<ProfilerQueryView>
+     */
+    private function queryViews(Profile $profile, ProfilerTranslator $translator): array
+    {
+        $queryCounts = [];
+        foreach ($profile->getQueries() as $query) {
+            $fingerprint = $query->getFingerprint();
+            if ($fingerprint !== null) {
+                $queryCounts[$fingerprint] = ($queryCounts[$fingerprint] ?? 0) + 1;
+            }
+        }
+
+        $queryViews = [];
+        foreach ($profile->getQueries() as $query) {
+            $fingerprint = $query->getFingerprint();
+            $repeatCount = $fingerprint === null ? 0 : ($queryCounts[$fingerprint] ?? 0);
+            $displayedSql = $this->completeSql($query->getSql(), $query->getBindings())
+                ?? $translator->translate('database.sql_unavailable');
+            $queryViews[] = new ProfilerQueryView(
+                query: $query,
+                repeatCount: $repeatCount,
+                displayedSql: $displayedSql,
+            );
+        }
+
+        return $queryViews;
+    }
+
+    /**
+     * Renders a package-owned template and restores the output buffer after failures
      */
     private function render(
         string $template,
-        array $profiles = [],
-        ?Profile $profile = null,
-        ProfilerLocale $locale = ProfilerLocale::En,
+        ProfilerTranslator $translator,
+        ?ProfilerRequestView $requestView = null,
+        ?ProfilerHistoryView $historyView = null,
     ): string {
-        $prefix = ProfilerConfig::PREFIX;
-        $translator = new ProfilerTranslator($locale);
+        $prefix = ProfilerConfig::CONFIG_PREFIX;
+        $locale = $translator->locale();
         $localeCode = $locale->value;
         $cs = ProfilerLocale::Cs->value;
         $en = ProfilerLocale::En->value;
         $tr = fn(string $key, array $parameters = []): string => $this->escape($translator->translate($key, $parameters));
-        $data = $profile?->toArray();
-        $intervals = $profile === null ? [] : $this->timelineData($profile);
-        $breakdown = $profile === null ? [] : $this->timeBreakdown($profile);
-        $comparison = $profile === null ? null : $this->compare($profile, $profiles);
         $level = ob_get_level();
         ob_start();
         try {
