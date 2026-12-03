@@ -50,14 +50,14 @@ Lemonade Profiler adds request, SQL, and rendering diagnostics to Lemonade Frame
 ## Requirements
 
 - PHP 8.3 or newer (`>=8.3`), tested on PHP 8.3, 8.4, 8.5 and 8.6.
-- `johnnyxlemonade/framework:dev-main`.
+- `johnnyxlemonade/framework:^1.0`.
 
 ## Installation
 
-Install the current public development version with Composer:
+Install the stable version with Composer:
 
 ```bash
-composer require johnnyxlemonade/profiler:dev-main
+composer require johnnyxlemonade/profiler:^1.0
 ```
 
 Add the provider after your existing providers in `app/Config/Providers.yaml`:
