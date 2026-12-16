@@ -1,6 +1,6 @@
 {
   "name": "johnnyxlemonade/profiler",
-  "description": "Request, SQL and rendering profiler for Lemonade Framework with an interactive debug toolbar and request history.",
+  "description": "Request, SQL and rendering profiler with an interactive debug toolbar and request history for Lemonade Framework applications.",
   "type": "library",
   "license": "Apache-2.0",
   "authors": [
