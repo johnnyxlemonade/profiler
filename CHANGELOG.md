@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.2 - 2026-12-16
+
+### User Interface
+
+- Updated the profiler symbol and light/dark color palette to match the current Lemonade branding.
+- Improved toolbar readability by preserving light metric colors and using accessible blue accents on
+  dark surfaces.
+
+### Localization
+
+- Improved Czech PHP environment labels and removed unused history copy.
+
 ## 1.0.1 - 2026-12-07
 
 ### CI/CD Security
