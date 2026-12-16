@@ -6,22 +6,22 @@
     z-index: 2147483647 !important;
     color-scheme: light dark !important;
     --surface: #fff;
-    --text: #171b20;
-    --muted: #606b78;
-    --line: #e6e9e7;
-    --accent: #426b13;
-    --accent-soft: #eff7dc;
+    --text: #10121c;
+    --muted: #515c72;
+    --line: #e0e3ed;
+    --accent: #2348f7;
+    --accent-soft: #e7ecff;
     --danger: #b3423c;
 }
 :host([hidden]), [hidden] { display: none !important; }
 @media (prefers-color-scheme: dark) {
     :host {
-        --surface: #202622;
-        --text: #f1f4ee;
-        --muted: #b4bdb6;
-        --line: #39443c;
-        --accent: #d5ef78;
-        --accent-soft: #34452b;
+        --surface: #181d2b;
+        --text: #f5f7ff;
+        --muted: #bac2d5;
+        --line: #343949;
+        --accent: #92acff;
+        --accent-soft: #273151;
         --danger: #ffaaa3;
     }
 }
@@ -29,8 +29,8 @@
 nav {
     width: 100%;
     height: 40px;
-    background: linear-gradient(145deg, #0d1613, #17201c 70%, #0e1714);
-    color: #f4f6f3;
+    background: linear-gradient(145deg, #0c101b, #151b2d 70%, #0d1220);
+    color: #f5f7ff;
     box-shadow: 0 -3px 18px #0003;
     font: 600 12px/1.25 ui-sans-serif, system-ui, sans-serif;
     text-align: left;
@@ -57,13 +57,11 @@ a { color: var(--accent); text-decoration: none; }
 }
 .metric > button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .metric > button .short, .metric > button .tiny { display: none; }
-.metric > button:hover, .metric > button[aria-expanded=true], .history:hover { color: #d7f46d; }
-.metric.HTTP > button:not(.bad) span { color: #d7f46d; }
-button:focus-visible, a:focus-visible { outline: 2px solid #badd56; outline-offset: -2px; }
+button:focus-visible, a:focus-visible { outline: 2px solid #95a7ff; outline-offset: -2px; }
 .history { margin-left: auto; border-left: 1px solid #ffffff35; padding-left: 16px; color: #fff; }
 .toolbar-language { display: flex; align-items: center; gap: 2px; margin-left: auto; padding-left: 10px; border-left: 1px solid #ffffff35; }
-.toolbar-language button, .more-language button { min-width: 30px; min-height: 30px; border: 0; border-radius: 5px; background: transparent; color: #b9c2b9; font: 700 10px/1 ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
-.toolbar-language button[aria-current=true] { background: #d7f46d; color: #152015; }
+.toolbar-language button, .more-language button { min-width: 30px; min-height: 30px; border: 0; border-radius: 5px; background: transparent; color: #bac2d5; font: 700 10px/1 ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+.toolbar-language button[aria-current=true] { background: #2348f7; color: #fff; }
 .history { margin-left: 0; }
 .more-language { display: flex; justify-content: center; gap: 8px; padding: 10px 0 0; border-top: 1px solid var(--line); }
 .more-language button { color: var(--muted); }

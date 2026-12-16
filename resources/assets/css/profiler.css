@@ -17,18 +17,18 @@ html {
 
 :root {
     color-scheme: light dark;
-    --bg: light-dark(#f0f2f0, #14171c);
-    --surface: light-dark(#f9faf8, #1c2027);
-    --surface-header: light-dark(#f4f6f2, #1c2027);
-    --row-hover: light-dark(#f0f4ed, #14171c);
-    --text: light-dark(#20252b, #e7eaf0);
-    --muted: light-dark(#586371, #a6afbc);
-    --line: light-dark(#dce2da, #39414c);
-    --accent: light-dark(#596e11, #d4e77d);
-    --tint: light-dark(#eaf0d2, #303b20);
+    --bg: light-dark(#f2f4fa, #111522);
+    --surface: light-dark(#fff, #181d2b);
+    --surface-header: light-dark(#f7f8fc, #181d2b);
+    --row-hover: light-dark(#eef1fb, #95a7ff24);
+    --text: light-dark(#10121c, #f5f7ff);
+    --muted: light-dark(#515c72, #bac2d5);
+    --line: light-dark(#e0e3ed, #343949);
+    --accent: light-dark(#2348f7, #92acff);
+    --tint: light-dark(#e7ecff, #202a4b);
     --danger: light-dark(#a72f37, #ff999d);
-    --track: light-dark(#edf0f2, #292f39);
-    --render-bar: light-dark(#788695, #92a3b5);
+    --track: light-dark(#e9ecf3, #2a3040);
+    --render-bar: light-dark(#7d89a4, #7d89a4);
     font:
         14px/1.5 ui-sans-serif,
         system-ui,
@@ -196,15 +196,11 @@ pre {
 .brand .muted {
     font-weight: 400;
 }
-.local,
-.eyebrow {
+.local {
     font-size: 11px;
     font-weight: 650;
     letter-spacing: 1.2px;
     color: var(--muted);
-}
-.eyebrow {
-    margin-bottom: 10px;
 }
 main {
     width: 100%;
@@ -618,8 +614,8 @@ details dl {
 
 /* Shared page shell */
 :root {
-    --accent-strong: light-dark(#78a817, #a7d957);
-    --accent-soft: light-dark(#dff2ae, #334722);
+    --accent-strong: light-dark(#2348f7, #789aff);
+    --accent-soft: light-dark(#dce4ff, #2b365f);
 }
 body {
     min-width: 0;
@@ -832,8 +828,8 @@ main {
     padding-bottom: 14px;
 }
 .status.good {
-    color: light-dark(#557f0a, #c5ee78);
-    background: light-dark(#e1f0bf, #34481e);
+    color: var(--accent);
+    background: var(--accent-soft);
 }
 .status.bad {
     color: var(--danger);
@@ -1551,10 +1547,10 @@ main {
     stroke: var(--segment-color);
 }
 .donut-segment-0 {
-    --segment-color: light-dark(#669311, #a8d550);
+    --segment-color: light-dark(#2348f7, #789aff);
 }
 .donut-segment-1 {
-    --segment-color: light-dark(#a3cb58, #7da833);
+    --segment-color: light-dark(#547fff, #95a7ff);
 }
 .donut-segment-2 {
     --segment-color: light-dark(#aab7c7, #aab7c7);
@@ -1566,13 +1562,13 @@ main {
     --segment-color: light-dark(#c5d0d8, #647685);
 }
 .donut-segment-5 {
-    --segment-color: light-dark(#87ab3b, #c3dd87);
+    --segment-color: light-dark(#1f3fda, #92acff);
 }
 .donut-segment-6 {
     --segment-color: light-dark(#62758b, #8e9eb0);
 }
 .donut-segment-7 {
-    --segment-color: light-dark(#d4deaa, #769249);
+    --segment-color: light-dark(#b8c0d0, #56627a);
 }
 .donut-center {
     position: absolute;

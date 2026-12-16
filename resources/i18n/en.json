@@ -98,7 +98,6 @@
   "comparison.previous_many": "{count} previous requests",
   "history.title": "Request history",
   "history.description": "Recent application requests. Profiles expire automatically.",
-  "history.eyebrow": "YOUR APPLICATION, OBSERVED",
   "history.refresh": "Refresh history",
   "history.filters": "Request history filters",
   "history.search": "Search",
