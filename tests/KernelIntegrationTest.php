@@ -228,7 +228,7 @@ PROVIDERS);
         self::assertGreaterThan(0.0, $data['connection_ms']);
     }
 
-    public function testHealthBeforeBootstrapAndMissingRouteAreProfiled(): void
+    public function testHealthAndMissingRouteUseStandardProfiledLifecycle(): void
     {
         $health = $this->app()->kernel->run(new ServerRequest('GET', '/api/framework/health'));
         self::assertSame(200, $health->getStatusCode());
@@ -246,7 +246,7 @@ PROVIDERS);
         }
         self::assertSame([404, 200], array_column($snapshots, 'status'));
         self::assertSame([0, 0], array_column($snapshots, 'sql_count'));
-        self::assertNotContains('bootstrap_started', array_column($snapshots[1]['marks'], 'name'));
+        self::assertContains('bootstrap_started', array_column($snapshots[1]['marks'], 'name'));
     }
 
     public function testProfilerResourcesDoNotCreateProfiles(): void
