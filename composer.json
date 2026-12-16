@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "require": {
     "php": ">=8.3",
-    "johnnyxlemonade/framework": "^1.0",
+    "johnnyxlemonade/framework": "^2.0",
     "psr/http-message": "^2.0",
     "psr/http-server-handler": "^1.0",
     "psr/http-server-middleware": "^1.0"
